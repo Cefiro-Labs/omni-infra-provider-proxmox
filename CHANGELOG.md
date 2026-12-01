@@ -138,6 +138,27 @@ Ports upstream v0.4.0 and the configuration change that followed it. No configur
 - Run tests with the race detector, static analysis, and both Linux architecture builds before publishing containers.
 - Publish main builds as `edge`; stable version tags update `latest`.
 
+## [Omni Infra Provider Proxmox 4.1.0](https://github.com/Termibg22/omni-infra-provider-proxmox/releases/tag/v4.1.0) (2026-11-16)
+
+- Group the Machine Class form into 10 Proxmox-style sections (General, OS & Provisioning, System & Hardware, CPU & Memory, Disks, Network, HA, Replication, Firewall, Passthrough). The grouped YAML is flattened by the provider, so flat classes keep working.
+- Show the boot disk and data disks as one disk list.
+- Stop `got null, want integer` warnings on optional number fields and use explicit `auto` / `none` dropdown options.
+- Superseded: 4.1.1 to 4.1.5 went back to flat fields for compatibility with unmodified Omni. Grouped YAML is still accepted.
+
+## [Omni Infra Provider Proxmox 4.0.0](https://github.com/Termibg22/omni-infra-provider-proxmox/releases/tag/v4.0.0) (2026-11-16)
+
+First release of this fork, based on upstream v0.3.0.
+
+- Fill the Machine Class form with choices discovered from the Proxmox cluster: nodes, node groups, storages, bridges, SDN VNets, pools, PCI/USB mappings, templates, security groups, HA groups and rules, CPU models.
+- Add node groups (`nodeGroups`) and VMID ranges (`minVMID` / `maxVMID`, `min_vmid` / `max_vmid`), template cloning, full hardware and firmware settings, a `disks` list with IOPS/MB/s limits and Talos volume mounts, NICs with static IPs, IP pools and bonds, HA rules, ZFS replication and VM firewall options.
+- Apply Machine Class changes to existing VMs every 30 seconds (`--machineset-sync-interval`).
+- Give up and delete a VM that fails to start 5 times, report the error of failed Proxmox tasks, and report provider health to Omni.
+- Publish multi-arch images to `ghcr.io/termibg22/omni-infra-provider-proxmox`.
+
+# Upstream releases
+
+The releases below were made by Sidero Labs before this fork. Upstream changes after them are listed in the fork release that ported them.
+
 ## [Omni Infra Provider Proxmox 0.3.0](https://github.com/siderolabs/omni-infra-provider-proxmox/releases/tag/v0.3.0) (2026-09-16)
 
 Welcome to the v0.3.0 release of Omni Infra Provider Proxmox!
