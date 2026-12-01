@@ -80,7 +80,7 @@ jobs:
             --sbom=false \
             --platform=linux/amd64,linux/arm64 \
             --target=image-omni-infra-provider-proxmox \
-            --build-arg=TOOLCHAIN=docker.io/golang:1.27.3-alpine \
+            --build-arg=TOOLCHAIN=docker.io/golang:1.27.4-alpine \
             --build-arg=CGO_ENABLED=0 \
             --build-arg="GO_BUILDFLAGS=-tags ," \
             --build-arg=GOTOOLCHAIN=local \
