@@ -69,7 +69,7 @@ func StartMachineSetUpdater(ctx context.Context, cfg MachineSetUpdaterConfig) {
 				return
 			case <-ticker.C:
 				if err := syncProvisionedMachines(ctx, cfg, logger); err != nil {
-					logger.Debug("periodic MachineSet update check encountered an error", zap.Error(err))
+					logger.Warn("periodic MachineSet update check encountered an error", zap.Error(err))
 				}
 			}
 		}

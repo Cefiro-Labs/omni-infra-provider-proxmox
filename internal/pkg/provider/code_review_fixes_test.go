@@ -551,3 +551,106 @@ func TestApplyClonedVMConfigAppliesSystemOptions(t *testing.T) {
 	require.Equal(t, "virtio-scsi-single", capturedBody["scsihw"])
 	require.Equal(t, "2", capturedBody["hugepages"])
 }
+
+func TestSingleNodeMachineSetRollingReplaceWhenMachineClassChangesWithoutMutatingOldRequest(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	st := state.WrapCore(inmem.NewState())
+
+	const (
+		msID        = "prod-workers"
+		mrsID       = "mrs-prod-workers"
+		className   = "proxmox-small"
+		oldProvider = "cores: 2\nmemory: 4096\n"
+		newProvider = "cores: 4\nmemory: 8192\n"
+	)
+
+	// MachineClass was updated to newProvider, while the existing MachineRequest
+	// still carries oldProvider (real Omni behavior on already-provisioned requests).
+	mc := omni.NewMachineClass(className)
+	mc.TypedSpec().Value.AutoProvision = &specs.MachineClassSpec_Provision{
+		ProviderId:   "proxmox",
+		ProviderData: newProvider,
+	}
+	require.NoError(t, st.Create(ctx, mc))
+
+	ms := omni.NewMachineSet(msID)
+	ms.TypedSpec().Value.MachineClass = &specs.MachineSetSpec_MachineAllocation{
+		Name:         className,
+		MachineCount: 1,
+	}
+	require.NoError(t, st.Create(ctx, ms))
+
+	mrs := omni.NewMachineRequestSet(mrsID)
+	mrs.Metadata().Labels().Set(omni.LabelMachineSet, msID)
+	mrs.TypedSpec().Value.MachineCount = 1
+	mrs.TypedSpec().Value.ProviderData = newProvider
+	require.NoError(t, st.Create(ctx, mrs))
+
+	// Existing single node still has oldProvider on both Machine and MachineRequest.
+	req1, msn1 := seedProvisionedMachine(t, st, mrsID, "req-1", "uuid-1", 101, oldProvider, oldProvider, true)
+	_, err := safe.StateUpdateWithConflicts(ctx, st, req1.Metadata(), func(r *infra.MachineRequest) error {
+		r.Metadata().Labels().Set(omni.LabelMachineSet, msID)
+		r.Metadata().Labels().Set(omni.LabelMachineClassName, className)
+
+		return nil
+	})
+	require.NoError(t, err)
+
+	cfg := MachineSetUpdaterConfig{
+		Provisioner: NewProvisioner(nil),
+		State:       st,
+		ProviderID:  "proxmox",
+		Strategy:    MachineSetUpdateStrategyReplace,
+	}
+
+	// Tick 1: detects MachineClass update and surges 1-node MachineSet to 2.
+	require.NoError(t, syncProvisionedMachines(ctx, cfg, zap.NewNop()))
+
+	msCur, err := safe.StateGetByID[*omni.MachineSet](ctx, st, msID)
+	require.NoError(t, err)
+	require.Equal(t, uint32(2), msCur.TypedSpec().Value.MachineClass.MachineCount)
+
+	// Simulate Omni provisioning the extra node (req-2) with newProvider.
+	req2, _ := seedProvisionedMachine(t, st, mrsID, "req-2", "uuid-2", 102, newProvider, newProvider, true)
+	_, err = safe.StateUpdateWithConflicts(ctx, st, req2.Metadata(), func(r *infra.MachineRequest) error {
+		r.Metadata().Labels().Set(omni.LabelMachineSet, msID)
+		r.Metadata().Labels().Set(omni.LabelMachineClassName, className)
+
+		return nil
+	})
+	require.NoError(t, err)
+
+	// Tick 2: extra node is ready -> tears down old node and restores MachineCount to 1.
+	require.NoError(t, syncProvisionedMachines(ctx, cfg, zap.NewNop()))
+
+	gotMSN1, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn1.Metadata().ID())
+	require.NoError(t, err)
+	require.Equal(t, resource.PhaseTearingDown, gotMSN1.Metadata().Phase())
+
+	msCur, err = safe.StateGetByID[*omni.MachineSet](ctx, st, msID)
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), msCur.TypedSpec().Value.MachineClass.MachineCount)
+	_, hasAnn := msCur.Metadata().Annotations().Get(rollingReplaceTargetSizeAnnotation)
+	require.False(t, hasAnn)
+}
+
+type deniedClusterMachineState struct {
+	state.State
+}
+
+func (s deniedClusterMachineState) Get(ctx context.Context, ptr resource.Pointer, opts ...state.GetOption) (resource.Resource, error) {
+	if ptr.Type() == omni.ClusterMachineStatusType {
+		return nil, context.DeadlineExceeded
+	}
+
+	return s.State.Get(ctx, ptr, opts...)
+}
+
+func TestIsClusterMachineReadyFallsBackOnPermissionOrReadError(t *testing.T) {
+	t.Parallel()
+
+	st := deniedClusterMachineState{State: state.WrapCore(inmem.NewState())}
+	require.True(t, isClusterMachineReadyIfPresent(context.Background(), st, zap.NewNop(), "uuid-1"))
+}

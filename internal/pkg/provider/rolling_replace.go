@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/cosi-project/runtime/pkg/resource"
 	"github.com/cosi-project/runtime/pkg/safe"
@@ -112,20 +113,44 @@ func machineSetAllocation(ms *omni.MachineSet) *specs.MachineSetSpec_MachineAllo
 	return ms.TypedSpec().Value.MachineAllocation
 }
 
-func findReplacementTarget(ctx context.Context, st state.State, setID string) (*setReplacementTarget, error) {
-	if ms, err := safe.StateGetByID[*omni.MachineSet](ctx, st, setID); err == nil {
-		if alloc := machineSetAllocation(ms); alloc != nil {
-			target := &setReplacementTarget{
-				machineSet:   ms,
-				currentCount: int(alloc.MachineCount),
-			}
-			target.targetSize, target.hasTarget = readTargetSizeAnnotation(ms.Metadata(), target.currentCount)
+func findReplacementTarget(ctx context.Context, st state.State, setID string, reqs []*infra.MachineRequest) (*setReplacementTarget, error) {
+	mrs, mrsErr := safe.StateGetByID[*omni.MachineRequestSet](ctx, st, setID)
 
-			return target, nil
+	// Collect candidate MachineSet IDs: explicit label on MachineRequest, label on
+	// MachineRequestSet, and finally setID itself.
+	var msCandidates []string
+	for _, req := range reqs {
+		if msID, ok := req.Metadata().Labels().Get(omni.LabelMachineSet); ok && msID != "" && !slices.Contains(msCandidates, msID) {
+			msCandidates = append(msCandidates, msID)
 		}
 	}
 
-	if mrs, err := safe.StateGetByID[*omni.MachineRequestSet](ctx, st, setID); err == nil {
+	if mrsErr == nil {
+		if msID, ok := mrs.Metadata().Labels().Get(omni.LabelMachineSet); ok && msID != "" && !slices.Contains(msCandidates, msID) {
+			msCandidates = append(msCandidates, msID)
+		}
+	}
+
+	if !slices.Contains(msCandidates, setID) {
+		msCandidates = append(msCandidates, setID)
+	}
+
+	for _, msID := range msCandidates {
+		if ms, err := safe.StateGetByID[*omni.MachineSet](ctx, st, msID); err == nil {
+			if alloc := machineSetAllocation(ms); alloc != nil {
+				target := &setReplacementTarget{
+					machineSet:        ms,
+					machineRequestSet: mrs,
+					currentCount:      int(alloc.MachineCount),
+				}
+				target.targetSize, target.hasTarget = readTargetSizeAnnotation(ms.Metadata(), target.currentCount)
+
+				return target, nil
+			}
+		}
+	}
+
+	if mrsErr == nil {
 		target := &setReplacementTarget{
 			machineRequestSet: mrs,
 			currentCount:      int(mrs.TypedSpec().Value.MachineCount),
@@ -135,7 +160,44 @@ func findReplacementTarget(ctx context.Context, st state.State, setID string) (*
 		return target, nil
 	}
 
-	return nil, fmt.Errorf("could not load MachineSet or MachineRequestSet %q for rolling replacement", setID)
+	return nil, fmt.Errorf("could not load MachineSet or MachineRequestSet %q for rolling replacement: %w", setID, mrsErr)
+}
+
+// resolveSetDesiredProviderData returns the authoritative ProviderData for a set,
+// checking the MachineSet's referenced MachineClass and the MachineRequestSet first
+// because Omni may not overwrite ProviderData on already-provisioned MachineRequests
+// when a MachineClass or MachineSet is edited.
+func resolveSetDesiredProviderData(ctx context.Context, st state.State, target *setReplacementTarget, req *infra.MachineRequest) (string, string) {
+	var desiredClass string
+
+	if target != nil && target.machineSet != nil {
+		if alloc := machineSetAllocation(target.machineSet); alloc != nil && alloc.Name != "" {
+			desiredClass = alloc.Name
+			if mc, err := safe.StateGetByID[*omni.MachineClass](ctx, st, alloc.Name); err == nil {
+				if prov := mc.TypedSpec().Value.AutoProvision; prov != nil && strings.TrimSpace(prov.ProviderData) != "" {
+					return prov.ProviderData, desiredClass
+				}
+			}
+		}
+	}
+
+	if target != nil && target.machineRequestSet != nil && strings.TrimSpace(target.machineRequestSet.TypedSpec().Value.ProviderData) != "" {
+		return target.machineRequestSet.TypedSpec().Value.ProviderData, desiredClass
+	}
+
+	if className, ok := req.Metadata().Labels().Get(omni.LabelMachineClassName); ok && className != "" {
+		if desiredClass == "" {
+			desiredClass = className
+		}
+
+		if mc, err := safe.StateGetByID[*omni.MachineClass](ctx, st, className); err == nil {
+			if prov := mc.TypedSpec().Value.AutoProvision; prov != nil && strings.TrimSpace(prov.ProviderData) != "" {
+				return prov.ProviderData, desiredClass
+			}
+		}
+	}
+
+	return req.TypedSpec().Value.ProviderData, desiredClass
 }
 
 func readTargetSizeAnnotation(md *resource.Metadata, fallback int) (int, bool) {
@@ -159,7 +221,7 @@ type setRequestEntry struct {
 }
 
 // reconcileMachineRequestSetRolling orchestrates a create-before-destroy rolling
-// replacement for a single MachineRequestSet whenever its ProviderData changes:
+// replacement for a single MachineRequestSet whenever its ProviderData or MachineClass changes:
 //  1. Wait if any member is provisioning, not ready, or tearing down.
 //  2. Surge the set size by +1 so Omni provisions a new VM with the new config.
 //  3. Once the new machine is provisioned and ready, tear down one outdated machine
@@ -175,6 +237,8 @@ func reconcileMachineRequestSetRolling(
 	slices.SortFunc(reqs, func(a, b *infra.MachineRequest) int {
 		return cmp.Compare(a.Metadata().ID(), b.Metadata().ID())
 	})
+
+	target, targetErr := findReplacementTarget(ctx, st, setID, reqs)
 
 	var (
 		hasInFlight bool
@@ -205,13 +269,14 @@ func reconcileMachineRequestSetRolling(
 			continue
 		}
 
-		if !isClusterMachineReadyIfPresent(ctx, st, cmp.Or(status.TypedSpec().Value.Id, machine.TypedSpec().Value.Uuid)) {
+		if !isClusterMachineReadyIfPresent(ctx, st, logger, cmp.Or(status.TypedSpec().Value.Id, machine.TypedSpec().Value.Uuid)) {
 			hasInFlight = true
 
 			continue
 		}
 
-		desiredHash := hashProviderData(req.TypedSpec().Value.ProviderData)
+		desiredProviderData, desiredClass := resolveSetDesiredProviderData(ctx, st, target, req)
+		desiredHash := hashProviderData(desiredProviderData)
 		currentHash, _ := machine.Metadata().Annotations().Get(providerDataHashAnnotation)
 
 		// Adopt legacy machines without replacing them on first observation.
@@ -227,8 +292,11 @@ func reconcileMachineRequestSetRolling(
 			continue
 		}
 
+		reqClass, _ := req.Metadata().Labels().Get(omni.LabelMachineClassName)
+		classChanged := desiredClass != "" && reqClass != "" && reqClass != desiredClass
+
 		entry := setRequestEntry{req: req, status: status, machine: machine}
-		if currentHash != desiredHash {
+		if currentHash != desiredHash || classChanged {
 			outdated = append(outdated, entry)
 		} else {
 			upToDate = append(upToDate, entry)
@@ -236,14 +304,21 @@ func reconcileMachineRequestSetRolling(
 	}
 
 	if hasInFlight {
+		if len(outdated) > 0 {
+			logger.Info("rolling replacement waiting for in-flight machine provisioning or teardown",
+				zap.String("machineRequestSet", setID),
+				zap.Int("outdatedCount", len(outdated)),
+				zap.Int("upToDateCount", len(upToDate)),
+			)
+		}
+
 		return
 	}
 
-	target, err := findReplacementTarget(ctx, st, setID)
-	if err != nil {
+	if targetErr != nil {
 		if len(outdated) > 0 {
-			logger.Warn("cannot perform rolling replacement for MachineSet",
-				zap.String("machineRequestSet", setID), zap.Int("outdated", len(outdated)), zap.Error(err))
+			logger.Warn("cannot perform rolling replacement for MachineSet (ensure provider Omni account can read/update MachineSet or MachineRequestSet)",
+				zap.String("machineRequestSet", setID), zap.Int("outdated", len(outdated)), zap.Error(targetErr))
 		}
 
 		return
@@ -320,16 +395,21 @@ func reconcileMachineRequestSetRolling(
 	}
 }
 
-func isClusterMachineReadyIfPresent(ctx context.Context, st state.State, machineUUID string) bool {
+func isClusterMachineReadyIfPresent(ctx context.Context, st state.State, logger *zap.Logger, machineUUID string) bool {
 	if machineUUID == "" {
 		return true
 	}
 
 	cms, err := safe.StateGetByID[*omni.ClusterMachineStatus](ctx, st, machineUUID)
 	if err != nil {
-		// If the machine is not yet bound to a ClusterMachineStatus (or the provider
-		// cannot read it), do not deadlock; fall back to MachineRequestStatus PROVISIONED.
-		return state.IsNotFoundError(err)
+		if !state.IsNotFoundError(err) {
+			// Do not deadlock rolling replacement when the provider's Omni service account
+			// lacks read permission on ClusterMachineStatus; fall back to MachineRequestStatus.
+			logger.Debug("cannot read ClusterMachineStatus; falling back to MachineRequestStatus",
+				zap.String("machineUUID", machineUUID), zap.Error(err))
+		}
+
+		return true
 	}
 
 	return cms.TypedSpec().Value.Ready
