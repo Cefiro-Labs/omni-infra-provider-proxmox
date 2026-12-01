@@ -1,52 +1,31 @@
----
-name: Human Responsible
-version: '1.0.0'
-tagline: Your tools are your business, but everything you submit must be yours.
-created: '2026-09-18'
-updated: '2026-09-20'
-rules:
-  permits: [private-use]
-  requires: [guidelines, human-authorship, ownership]
-  forbids: [raw-ai-output, ai-disclosure, unverified]
----
-
 # AI Contribution Policy
 
-This project is built by people, and new contributors are always welcome. To keep it that way, every part of a contribution should come from you: issues, pull requests, descriptions, comments, and replies to review.
+This fork is developed with the help of AI coding assistants, and contributions made with them are welcome.
+What matters is not which tools you used, but that a person stands behind the result.
 
-For the same reason, contributions from automated accounts, bots, or agents are not accepted.
+This policy replaces the upstream one, which does not accept AI-generated contributions.
+If you also send a change to [siderolabs/omni-infra-provider-proxmox](https://github.com/siderolabs/omni-infra-provider-proxmox), follow the policy in that repository.
 
-If a maintainer believes a contribution was AI generated, they may close it without a detailed explanation.
+## How this project uses AI
 
-Maintainers may sometimes get it wrong, and apologies in advance if this affects contributions made with good intentions. These are challenging times, and this project is making deliberate choices about how it evolves.
+Much of the code, tests and documentation in this fork was written with an AI coding agent and reviewed by the maintainer.
+Commits made that way carry a `Co-Authored-By` trailer naming the assistant, and the pull request links the session it came from.
+Every change still goes through the same checks: unit tests with the race detector, static analysis and the container build, and, for larger behaviour changes, end-to-end tests against a real Proxmox cluster and Omni.
 
-## What is not accepted
+## What we ask of contributors
 
-- Issues, pull requests, descriptions, commit messages, comments, and review replies that were not written by you, in your own words.
-- Submissions from automated accounts, bots, agents, or any workflow where a human does not personally write and post each action.
-- Code you cannot explain line by line and take responsibility for.
-- Reports or fixes for problems you have not reproduced yourself.
+- **A person is responsible.** Open issues and pull requests from your own account. You must understand the change, be able to explain it and answer review yourself, with or without help from tools.
+- **Verify it.** Run the tests, and for behaviour changes describe how you checked them against Proxmox and Omni. Do not report bugs or submit fixes for problems you have not reproduced.
+- **Say when AI did most of the work.** A short note or a `Co-Authored-By` trailer is enough. It helps review and is never a reason on its own to reject a contribution.
+- **Keep it focused.** Large, unrelated or unreviewed generated changes are hard to review and may be closed with a request to split them.
 
-Non-native English is welcome. Imperfect text written by you is always preferred over polished text you did not write.
+## Automated agents
 
-## Your workflow is your business
+Agents may open pull requests when a person asked for the work and is accountable for it, as the maintainer does in this repository.
+Unattended bots, spam and pull requests nobody will answer for are closed, and repeated abuse is blocked.
+Dependency update bots configured by the maintainer (such as Renovate) are allowed.
 
-What happens on your machine is not policed, will not be asked about, and does not need to be shared. What matters is what you submit. It must be yours, and you own it completely.
+## Licensing
 
-Do not add notes about AI tools to your submissions. Disclosure does not make an unacceptable contribution acceptable, and a submission that discloses AI usage may be closed automatically.
-
-## Ownership
-
-By opening an issue, pull request, or any other submission, you affirm that:
-
-- You wrote it yourself.
-- You tested it and understand every part of it.
-- You will respond to review yourself, in your own words.
-
-## Enforcement
-
-- Suspicion is enough. Maintainers do not need proof, and are not required to explain a closure.
-- A closure is not an accusation and will not be debated in the thread.
-- Automated accounts, spam, scams, and malicious content are blocked immediately. Repeated or deliberate violations result in a ban.
-
-The issue templates, contribution guidelines, and code of conduct always apply.
+By contributing, you confirm that you have the right to submit the work under the [Mozilla Public License 2.0](LICENSE).
+Do not submit generated code that reproduces code under an incompatible license.

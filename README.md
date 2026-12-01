@@ -1,6 +1,34 @@
-# Omni Infrastructure Provider for Proxmox
+# Omni Infrastructure Provider for Proxmox (extended fork)
 
-Provision Talos VMs on Proxmox VE from Omni Machine Classes.
+An [Omni](https://omni.siderolabs.com) infrastructure provider that creates Talos Linux VMs on Proxmox VE from Omni Machine Classes, keeps them in line with their class, and deletes them when Omni no longer needs them.
+
+This is a community fork of [siderolabs/omni-infra-provider-proxmox](https://github.com/siderolabs/omni-infra-provider-proxmox).
+It is not affiliated with or supported by Sidero Labs.
+It tracks upstream and ports its changes (currently up to upstream v0.4.0), and adds a much larger VM configuration, a Machine Class form built from your cluster, and rollouts of class changes to existing machines.
+
+## Why this fork
+
+Upstream provisions a VM from the Talos ISO, with its storage chosen by a CEL expression and its network on DHCP.
+Once a machine exists, changing its Machine Class only affects machines created afterwards.
+This fork keeps that behaviour available and adds:
+
+| Area | Upstream | This fork |
+| --- | --- | --- |
+| Machine Class form | Free-text fields and CEL storage expressions | Dropdowns filled from the cluster at startup: nodes, node groups, storages, bridges, SDN VNets, pools, templates, PCI/USB devices and mappings, security groups, CPU models |
+| Changing a class | Only new machines get the change | Rollouts to existing VMs: `rolling` (zero downtime), `recreate`, `in-place` or `on-delete`, per class or per MachineSet |
+| Provisioning | Talos ISO | Talos ISO or template clone (full or linked) |
+| Networking | DHCP on bridges/VLANs | Static IPs, IP pools with persisted reservations, routes, DNS, bonds (including LACP), MTU, multiqueue, rate limits |
+| Disks | Boot disk plus additional disks | Per-disk storage, bus and tuning, IOPS/MB/s limits, automatic Talos `UserVolumeConfig` mounts |
+| Firmware | BIOS selection | UEFI with Secure Boot (signed ISO, keys enrolled on first boot), TPM, watchdog, RNG, serial console |
+| Placement | Placement strategies | Plus node groups, node pinning, VMID ranges and storage checks on every candidate node |
+| Availability | Proxmox HA | Plus HA node affinity and limits, ZFS storage replication, VM firewall and security groups, `Sys.Console` pre-check |
+| Lifecycle safety | | VM identity (UUID) checks before updates and deletion, unmanaged devices preserved, full purge of VM disks on deletion |
+| Images | | Multi-arch (`amd64`, `arm64`) images on `ghcr.io/termibg22`, with `X.Y.Z`, `X.Y`, `X` and `latest` tags |
+
+It is a drop-in replacement: the default provider ID is still `proxmox`, and Machine Classes written for upstream (`disk_size`, `storage_selector`, `network_bridge`, `additional_disks`, `additional_nics`, `pci_devices`, `usb_devices`, …) keep working.
+
+Releases and upgrade notes are on the [releases page](https://github.com/Termibg22/omni-infra-provider-proxmox/releases) and in [CHANGELOG.md](CHANGELOG.md).
+Read the notes of 5.0.0 before upgrading from 4.x: it turns on rollouts by default.
 
 ## Run the provider
 
@@ -53,9 +81,8 @@ docker run -d --name omni-proxmox --restart unless-stopped \
   --config-file /config.yaml
 ```
 
-`v4.1.11` checks VM identity before updates and deletion, preserves unmanaged devices and fixes storage placement, IP allocation and linked clones.
-An older VM without a verifiable UUID or a clone interrupted before its final identity was assigned may need manual review.
 Do not use `latest` to pin a production deployment.
+To roll out Machine Class changes to existing VMs, also pass an Operator service account key; see [Rolling out Machine Class / MachineSet changes](#rolling-out-machine-class--machineset-changes).
 
 Each release is published under several tags:
 
@@ -69,8 +96,6 @@ Each release is published under several tags:
 | `main-<sha>` | One build of `main` |
 
 Pin a full version in production; `5.1` picks up patch releases on the next pull.
-
-If requests are stuck at `recordProviderData`, update and restart the provider while keeping the existing requests and VMs. The SDK resumes from the saved checkpoint (`syncHARules`) and records the applied configuration; it does not repeat VM creation or startup. This recovery path is covered by a controller regression test. The configuration now lives in the provider's Machine spec instead of an annotation, avoiding both control-character restrictions and the 16 KiB annotation limit. Older applied-data annotations remain readable for live-update validation.
 
 ## Create a Machine Class
 
@@ -136,15 +161,14 @@ When Omni tears down a MachineRequest, the provider stops its VM, removes protec
 
 The private `user-data-<vmid>.iso` needs the separate `Datastore.Allocate` privilege on its ISO storage (for example `/storage/local`), as specified by the [storage content API](https://github.com/proxmox/pve-storage/blob/master/src/PVE/API2/Storage/Content.pm). `Datastore.AllocateSpace` and `Datastore.AllocateTemplate` alone are insufficient. With privilege separation enabled, both the user and token must have the required privilege.
 
-Versions before 4.1.9 could leave `user-data-<vmid>.iso` files behind after deleting a VM. They are safe to delete from the ISO storage once no VM with that VMID exists.
+ISO cleanup is bounded to 30 seconds and cannot prevent VM/disk deletion. If it fails, the warning names the remaining volume, endpoint and permission. Only the attached private NoCloud ISO is targeted; shared Talos installation images and other VMs' images are preserved.
+Versions before 4.1.9 could leave `user-data-<vmid>.iso` files behind; they are safe to delete once no VM with that VMID exists.
 
-ISO cleanup is bounded to 30 seconds and cannot prevent VM/disk deletion. If it fails, the warning names the remaining volume, endpoint and permission. Only the attached private NoCloud ISO is targeted; shared Talos installation images and other VMs' images are preserved. Older versions called the library's VM deletion helper, which tried deleting this ISO first and aborted before deleting the VM on a permission error.
+The provider does not change Proxmox ACLs: a deletion that fails for lack of permissions stays pending and is retried once the permission is granted.
 
-Upgrade and restart the provider to resume requests already marked for destruction. Existing authorization errors for VM deletion or stopping still need the corresponding Proxmox permissions; the provider does not change ACLs.
+## The Omni form and provider flags
 
-## Form compatibility and updates (v4.1.9)
-
-Both schema modes show the same streamlined VM form. `--schema-mode` remains accepted for compatibility.
+Omni renders the Machine Class form from the schema the provider publishes. The notes below explain what that form can and cannot do.
 The hosted Omni renderer generates its own layout and ignores provider-supplied tabs. It does not apply field defaults when opening the form, but does apply item-property defaults when adding an array item.
 Boot Disk and Primary NIC have separate headings. Cores, Memory and Size use short labels; units and defaults are in their help text.
 Every dropdown offers an empty first row to clear a selection; `auto` is no longer a visible option.
@@ -161,7 +185,6 @@ Clone fields remain visible in both modes: the stock editor does not accept prov
 Node choices come from the current `/nodes` inventory. Disk destinations require `enabled=1`, `active=1` and `images` in their per-node content list.
 A `rootdir`-only storage supports containers, not VM disks, and is excluded. Stale references in config, HA or mappings do not create selectable nodes.
 Dropdown choices are discovered and published once when the provider starts. Restart it to reflect topology changes; actual provisioning still checks current nodes and storage.
-The periodic schema publisher has been removed, including when an older deployment still passes `--schema-refresh-interval`.
 PCI Device and USB Device list named Resource Mappings plus physical devices discovered on current online nodes. Physical choices show `node/address (device name)`, with a vendor/product ID fallback when the API does not report a name. USB hubs and entries without a usable port are excluded; USB addresses use the bus and topology path, not the transient device number. Hardware is never preselected when adding a device.
 Omni does not filter the visible choices when Target Node or Node Group changes. Conditional schema validation checks that the selected placement can provide every requested device on one common node; provisioning checks the current Proxmox API again.
 Empty mapping lists can mean no mappings exist or the token cannot see them. Configure them in Proxmox Datacenter > Resource Mappings and grant the appropriate mapping permissions; see the [PCI API](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Cluster/Mapping/PCI.pm) and [USB API](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Cluster/Mapping/USB.pm). Restart the provider after changing the inventory or permissions.
@@ -169,11 +192,8 @@ Physical inventory requires `Sys.Audit` or `Sys.Modify` on `/` for [PCI](https:/
 Proxmox allows direct physical passthrough only with `root@pam` password authentication; API tokens must use a Resource Mapping, as enforced by its [VM permission checks](https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu.pm). The provider does not create mappings or change permissions automatically. Physical selections pin placement to their named node and are checked again before VM creation or updates; the schema also rejects combinations spanning different nodes.
 
 The provider emits a metadata heartbeat every 30 seconds on its own `InfraProviderStatus`, which the editor already watches. This keeps otherwise idle browser connections active without changing the schema, rediscovering inventory, updating Machine Classes or touching VMs. The existing health heartbeat uses a separate resource that the editor does not watch. Set `--editor-keepalive-interval=0` to disable the new heartbeat.
-This mitigates the observed idle connection closure: the live editor lost changes after simultaneous `ERR_CONNECTION_CLOSED` errors; observing periodic health events kept the same draft intact for over three minutes, and closing that watch restored the failure. The exact network component closing the connection was not identified. The new metadata heartbeat was tested with the original editor; these tests are not a deployment of v4.1.7 to the live cluster.
-Actual network outages, browser reloads and session expiry can still discard unsaved changes in hosted Omni. The original Machine Class editor reloads its form when the watched class arrives again.
-The full-page diagnostic in `hack/test/omni-ui/machine-class-reconnect.spec.ts` reproduces an unsaved Cores change reverting from 8 to 2 when the class stream reconnects with the identical saved resource/version, without any provider schema update. This is a reproduction of the remaining defect, not a fix. The provider cannot access or persist the browser's unsaved draft.
-Save the class before reloading, or edit an exported manifest locally with `omnictl`; the provider does not silently rewrite Machine Classes.
-See [EDITOR_FIXES.md](EDITOR_FIXES.md) for the issue-by-issue scope and verification.
+Network outages, browser reloads and session expiry can still discard unsaved changes in hosted Omni, because the editor reloads the form when the watched class arrives again and the provider cannot see the browser's draft (`hack/test/omni-ui/machine-class-reconnect.spec.ts` reproduces it).
+Save the class before reloading, or edit an exported manifest locally with `omnictl`; the provider never rewrites Machine Classes.
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
@@ -206,7 +226,7 @@ Control plane MachineSets always use create-before-destroy, because removing a s
 Rollouts temporarily change the MachineSet's machine count; a cluster template sync during a rollout may reset it.
 
 Existing-VM reconciliation (`in-place`) compares the VM with the MachineRequestSet provider data, not with the MachineRequest, for the same reason.
-When explicitly enabled, the reconciler can apply supported host configuration changes and grow disks; CPU/memory changes can remain pending until a VM reboot.
+The reconciler can apply supported host configuration changes and grow disks; CPU/memory changes can remain pending until a VM reboot.
 Reducing a managed disk's requested size or changing its storage or storage selector is rejected before any VM change.
 A rejected change leaves the VMs untouched and is logged once per change; it never replaces the machine unless `rollout.in_place_fallback: rolling` (or the `proxmox.omni.siderolabs.io/rollout-in-place-fallback` annotation) is set, in which case affected machines are replaced with a rolling replacement and their disks are deleted.
 New disk slots can specify their own storage.
@@ -349,3 +369,13 @@ The fork's container workflow now runs verification before publishing; main buil
 The full integration suite requires Linux 6.8+, `/dev/kvm`, privileged Docker 26+, and a staging image-factory token in `IMAGE_FACTORY_ENTERPRISE_STAGING_TOKEN`.
 Run `sudo -E make run-integration-test` on a disposable test host.
 See `hack/test/integration.sh` for the production-factory alternative and teardown behavior.
+
+## Contributing
+
+Issues and pull requests are welcome; see [AI_POLICY.md](AI_POLICY.md) for how AI-assisted contributions are handled.
+Changes that also make sense upstream are best proposed to [siderolabs/omni-infra-provider-proxmox](https://github.com/siderolabs/omni-infra-provider-proxmox) as well.
+The Go module path is still `github.com/siderolabs/omni-infra-provider-proxmox` to keep porting upstream changes simple.
+
+## License
+
+[Mozilla Public License 2.0](LICENSE), like upstream.
