@@ -262,7 +262,7 @@ func TestMachineUpdaterPersistsProviderData(t *testing.T) {
 		t.Cleanup(srv.Close)
 		prov := NewProvisioner(proxmox.NewClient(srv.URL))
 
-		reconcileSingleProvisionedRequest(t.Context(), st, prov, zaptest.NewLogger(t), req)
+		reconcileSingleProvisionedRequest(t.Context(), st, prov, zaptest.NewLogger(t), req, req.TypedSpec().Value.ProviderData)
 		stored, err := safe.StateGet[*resources.Machine](t.Context(), st, machine.Metadata())
 		require.NoError(t, err)
 		require.Equal(t, req.TypedSpec().Value.ProviderData, stored.TypedSpec().Value.AppliedProviderData, "adopt=%v", adopt)
@@ -282,7 +282,7 @@ func TestMachineUpdaterPersistsProviderData(t *testing.T) {
 		version := stored.Metadata().Version()
 		updateCount := len(updates)
 
-		reconcileSingleProvisionedRequest(t.Context(), st, prov, zap.NewNop(), req)
+		reconcileSingleProvisionedRequest(t.Context(), st, prov, zap.NewNop(), req, req.TypedSpec().Value.ProviderData)
 		stored, err = safe.StateGet[*resources.Machine](t.Context(), st, machine.Metadata())
 		require.NoError(t, err)
 		require.Equal(t, version, stored.Metadata().Version())

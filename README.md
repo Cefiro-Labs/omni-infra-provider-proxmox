@@ -147,12 +147,32 @@ See [EDITOR_FIXES.md](EDITOR_FIXES.md) for the issue-by-issue scope and verifica
 | `--schema-mode` | `basic` | Compatibility flag; both values show the same form |
 | `--schema-refresh-interval` | `0` | Accepted for old deployments; ignored. Schema is published only at startup |
 | `--editor-keepalive-interval` | `30s` | Update a provider metadata timestamp to keep idle editor connections alive; `0` disables |
-| `--machineset-sync-interval` | `0` | Opt in to existing-VM updates, for example `30s` |
+| `--machineset-sync-interval` | `30s` | How often existing VMs are compared with their MachineSet / Machine Class; `0` disables rollouts and in-place updates |
+| `--machineset-update-strategy` | `rolling` | Default rollout strategy: `rolling`, `recreate`, `in-place` or `on-delete` |
+| `--omni-rollout-service-account-key` | `OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY` | Omni service account key with the **Operator** role, required for rollouts (see below) |
 | `--id` | `proxmox` | Infrastructure provider ID |
 | `--config-file` | required | Proxmox connection settings |
 
-Existing-VM reconciliation reads **MachineRequest provider data**.
-Editing a Machine Class is not a guarantee that Omni will change already-created MachineRequests.
+### Rolling out Machine Class / MachineSet changes
+
+Omni copies the Machine Class provider data into the MachineSet's MachineRequestSet and creates **new** MachineRequests from it, but it never changes or replaces existing MachineRequests.
+Replacing existing VMs after a Machine Class edit, or after switching a MachineSet to another class, is therefore done by this provider.
+
+The infrastructure provider key cannot do it: Omni only lets it see MachineRequests and its own resources, so it cannot read MachineSets, Machine Classes or MachineRequestSets, nor scale a MachineSet.
+Without a second key the provider cannot even see that a class changed, and existing VMs stay as they are (it logs an error explaining this).
+Create an Omni service account with the Operator role and pass its key:
+
+```sh
+omnictl serviceaccount create proxmox-rollouts --role=Operator
+export OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY=...   # add -e OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY to docker run
+```
+
+With `rolling` (the default) the provider raises the MachineSet count by `max_surge`, waits until each replacement has joined the cluster and is ready, then removes the outdated node from the MachineSet and restores the count; Omni then deletes the outdated MachineRequest and the provider deletes its VM.
+With `recreate` the provider deletes outdated MachineRequests first and Omni immediately requests replacements; this causes downtime.
+Control plane MachineSets always use create-before-destroy, because removing a single control plane node first would destroy etcd.
+Rollouts temporarily change the MachineSet's machine count; a cluster template sync during a rollout may reset it.
+
+Existing-VM reconciliation (`in-place`) compares the VM with the MachineRequestSet provider data, not with the MachineRequest, for the same reason.
 When explicitly enabled, the reconciler can apply supported host configuration changes and grow disks; CPU/memory changes can remain pending until a VM reboot.
 Reducing a managed disk's requested size or changing its storage or storage selector is rejected before any VM change.
 New disk slots can specify their own storage.

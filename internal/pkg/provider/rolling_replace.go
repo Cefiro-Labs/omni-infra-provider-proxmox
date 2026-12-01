@@ -7,11 +7,11 @@ package provider
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/cosi-project/runtime/pkg/resource"
 	"github.com/cosi-project/runtime/pkg/safe"
@@ -21,9 +21,44 @@ import (
 	"github.com/siderolabs/omni/client/pkg/omni/resources/omni"
 	"go.uber.org/zap"
 	"go.yaml.in/yaml/v4"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
+
+// rolloutStates separates the two Omni identities a rollout needs.
+//
+// The infra provider key can only see MachineRequests, MachineRequestStatuses and the
+// provider's own namespace. MachineSets, MachineClasses, MachineRequestSets, MachineSetNodes
+// and ClusterMachineStatuses require at least the Operator role.
+type rolloutStates struct {
+	provider state.State
+	cluster  state.State
+}
+
+var rolloutPermissionWarning sync.Once
+
+func isPermissionDenied(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	if st, ok := status.FromError(err); ok && st.Code() == codes.PermissionDenied {
+		return true
+	}
+
+	return strings.Contains(err.Error(), "PermissionDenied")
+}
+
+func warnRolloutPermissions(logger *zap.Logger, setID string, err error) {
+	rolloutPermissionWarning.Do(func() {
+		logger.Error("MachineSet rollouts are disabled: the Omni credential cannot read MachineSets/MachineClasses/MachineRequestSets. "+
+			"Infra provider keys never have this access; set --omni-rollout-service-account-key (OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY) "+
+			"to a service account key with the Operator role",
+			zap.String("machineRequestSet", setID), zap.Error(err))
+	})
+}
 
 // MachineSetUpdateStrategy controls how changes to a MachineSet/MachineClass's
 // ProviderData are applied to already-provisioned machines.
@@ -190,6 +225,34 @@ func resolveRolloutPolicy(
 	return policy
 }
 
+// guardRolloutPolicy prevents rollouts that would destroy a cluster or cannot work.
+//
+// Tearing down control plane nodes before their replacements exist can remove the last etcd
+// member (a single-node control plane would lose its etcd data), so control plane sets always
+// create replacements first.
+func guardRolloutPolicy(target *setReplacementTarget, policy effectiveRolloutPolicy, logger *zap.Logger, setID string) effectiveRolloutPolicy {
+	if target == nil || target.machineSet == nil {
+		return policy
+	}
+
+	if _, isControlPlane := target.machineSet.Metadata().Labels().Get(omni.LabelControlPlaneRole); !isControlPlane {
+		return policy
+	}
+
+	if policy.strategy == MachineSetUpdateStrategyRecreate || (policy.strategy == MachineSetUpdateStrategyRolling && policy.maxSurge == 0) {
+		logger.Warn("control plane MachineSets are always rolled out by creating replacements first; ignoring recreate / max_surge=0",
+			zap.String("machineRequestSet", setID), zap.String("strategy", string(policy.strategy)))
+
+		policy.strategy = MachineSetUpdateStrategyRolling
+		policy.maxSurge = 1
+		policy.maxUnavailable = 0
+	}
+
+	policy.waitForReady = true
+
+	return policy
+}
+
 func applyRolloutAnnotations(
 	md *resource.Metadata,
 	policy *effectiveRolloutPolicy,
@@ -342,26 +405,30 @@ func findReplacementTarget(ctx context.Context, st state.State, setID string, re
 	return nil, fmt.Errorf("could not load MachineSet or MachineRequestSet %q for rolling replacement: %w", setID, mrsErr)
 }
 
-// resolveSetDesiredProviderData returns the authoritative ProviderData for a set,
-// checking the MachineSet's referenced MachineClass and the MachineRequestSet first
-// because Omni may not overwrite ProviderData on already-provisioned MachineRequests
-// when a MachineClass or MachineSet is edited.
+// resolveSetDesiredProviderData returns the authoritative ProviderData for a set.
+//
+// Omni copies the MachineClass ProviderData into the MachineRequestSet and creates every new
+// MachineRequest from it, but it never rewrites ProviderData on existing MachineRequests. The
+// MachineRequestSet is therefore checked first: it is exactly what a replacement will receive.
 func resolveSetDesiredProviderData(ctx context.Context, st state.State, target *setReplacementTarget, req *infra.MachineRequest) (string, string) {
 	var desiredClass string
 
 	if target != nil && target.machineSet != nil {
-		if alloc := machineSetAllocation(target.machineSet); alloc != nil && alloc.Name != "" {
+		if alloc := machineSetAllocation(target.machineSet); alloc != nil {
 			desiredClass = alloc.Name
-			if mc, err := safe.StateGetByID[*omni.MachineClass](ctx, st, alloc.Name); err == nil {
-				if prov := mc.TypedSpec().Value.AutoProvision; prov != nil && strings.TrimSpace(prov.ProviderData) != "" {
-					return prov.ProviderData, desiredClass
-				}
-			}
 		}
 	}
 
 	if target != nil && target.machineRequestSet != nil && strings.TrimSpace(target.machineRequestSet.TypedSpec().Value.ProviderData) != "" {
 		return target.machineRequestSet.TypedSpec().Value.ProviderData, desiredClass
+	}
+
+	if desiredClass != "" {
+		if mc, err := safe.StateGetByID[*omni.MachineClass](ctx, st, desiredClass); err == nil {
+			if prov := mc.TypedSpec().Value.AutoProvision; prov != nil && strings.TrimSpace(prov.ProviderData) != "" {
+				return prov.ProviderData, desiredClass
+			}
+		}
 	}
 
 	if req != nil {
@@ -407,7 +474,7 @@ type setRequestEntry struct {
 // resolved rollout policy (rolling, recreate, in-place, or on-delete).
 func reconcileMachineRequestSet(
 	ctx context.Context,
-	st state.State,
+	sts rolloutStates,
 	prov *Provisioner,
 	logger *zap.Logger,
 	setID string,
@@ -422,15 +489,32 @@ func reconcileMachineRequestSet(
 		return cmp.Compare(a.Metadata().ID(), b.Metadata().ID())
 	})
 
-	target, targetErr := findReplacementTarget(ctx, st, setID, reqs)
-	sampleDesired, _ := resolveSetDesiredProviderData(ctx, st, target, reqs[0])
-	policy := resolveRolloutPolicy(target, sampleDesired, cliDefaultStrategy, logger)
+	target, targetErr := findReplacementTarget(ctx, sts.cluster, setID, reqs)
+	if targetErr != nil {
+		// Without the MachineSet / MachineRequestSet the desired configuration is unknown:
+		// Omni never rewrites ProviderData on existing MachineRequests, so comparing against
+		// the request would always report "up to date" and silently do nothing.
+		if isPermissionDenied(targetErr) {
+			warnRolloutPermissions(logger, setID, targetErr)
+		} else {
+			logger.Warn("cannot load MachineSet/MachineRequestSet for rollout", zap.String("machineRequestSet", setID), zap.Error(targetErr))
+		}
 
-	if policy.strategy == MachineSetUpdateStrategyOnDelete {
-		adoptLegacySetMachines(ctx, st, logger, reqs)
+		adoptLegacySetMachines(ctx, sts.provider, logger, reqs)
 
 		return
 	}
+
+	sampleDesired, _ := resolveSetDesiredProviderData(ctx, sts.cluster, target, reqs[0])
+	policy := resolveRolloutPolicy(target, sampleDesired, cliDefaultStrategy, logger)
+
+	if policy.strategy == MachineSetUpdateStrategyOnDelete {
+		adoptLegacySetMachines(ctx, sts.provider, logger, reqs)
+
+		return
+	}
+
+	policy = guardRolloutPolicy(target, policy, logger, setID)
 
 	if policy.strategy == MachineSetUpdateStrategyInPlace {
 		needsReplace := false
@@ -440,7 +524,9 @@ func reconcileMachineRequestSet(
 				continue
 			}
 
-			if reconcileSingleProvisionedRequest(ctx, st, prov, logger, req) {
+			desired, _ := resolveSetDesiredProviderData(ctx, sts.cluster, target, req)
+
+			if reconcileSingleProvisionedRequest(ctx, sts.provider, prov, logger, req, desired) {
 				needsReplace = true
 			}
 		}
@@ -453,7 +539,7 @@ func reconcileMachineRequestSet(
 		policy.strategy = MachineSetUpdateStrategyRolling
 	}
 
-	reconcileMachineRequestSetWithPolicy(ctx, st, logger, setID, reqs, target, targetErr, policy)
+	reconcileMachineRequestSetWithPolicy(ctx, sts, logger, setID, reqs, target, policy)
 }
 
 func adoptLegacySetMachines(ctx context.Context, st state.State, logger *zap.Logger, reqs []*infra.MachineRequest) {
@@ -488,14 +574,15 @@ func adoptLegacySetMachines(ctx context.Context, st state.State, logger *zap.Log
 
 func reconcileMachineRequestSetWithPolicy(
 	ctx context.Context,
-	st state.State,
+	sts rolloutStates,
 	logger *zap.Logger,
 	setID string,
 	reqs []*infra.MachineRequest,
 	target *setReplacementTarget,
-	targetErr error,
 	policy effectiveRolloutPolicy,
 ) {
+	st, cst := sts.provider, sts.cluster
+
 	var (
 		hasInFlight bool
 		outdated    []setRequestEntry
@@ -525,13 +612,23 @@ func reconcileMachineRequestSetWithPolicy(
 			continue
 		}
 
-		if policy.waitForReady && !isClusterMachineReadyIfPresent(ctx, st, logger, cmp.Or(status.TypedSpec().Value.Id, machine.TypedSpec().Value.Uuid)) {
+		machineUUID := cmp.Or(status.TypedSpec().Value.Id, machine.TypedSpec().Value.Uuid)
+
+		// A machine whose MachineSetNode is gone or tearing down is already leaving the set
+		// (a previous rollout step or a scale down); wait for Omni to finish removing it.
+		if leaving, err := machineIsLeavingSet(ctx, cst, machineUUID); err != nil || leaving {
 			hasInFlight = true
 
 			continue
 		}
 
-		desiredProviderData, desiredClass := resolveSetDesiredProviderData(ctx, st, target, req)
+		if policy.waitForReady && !isClusterMachineReady(ctx, cst, logger, machineUUID) {
+			hasInFlight = true
+
+			continue
+		}
+
+		desiredProviderData, desiredClass := resolveSetDesiredProviderData(ctx, cst, target, req)
 		desiredHash := hashProviderData(desiredProviderData)
 		currentHash, _ := machine.Metadata().Annotations().Get(providerDataHashAnnotation)
 
@@ -575,8 +672,8 @@ func reconcileMachineRequestSetWithPolicy(
 	// Recreate or rolling with max_surge=0: tear down outdated machines first, then let Omni provision replacements.
 	if policy.strategy == MachineSetUpdateStrategyRecreate || (policy.strategy == MachineSetUpdateStrategyRolling && policy.maxSurge == 0) {
 		if len(outdated) == 0 {
-			if target != nil && target.hasTarget {
-				if err := target.setCount(ctx, st, target.targetSize, nil); err != nil {
+			if target.hasTarget {
+				if err := target.setCount(ctx, cst, target.targetSize, nil); err != nil {
 					logger.Warn("failed to clear rollout target size annotation", zap.String("machineRequestSet", setID), zap.Error(err))
 				}
 			}
@@ -599,7 +696,11 @@ func reconcileMachineRequestSetWithPolicy(
 		)
 
 		for _, victim := range outdated[:batch] {
-			if err := teardownOutdatedMachine(ctx, st, victim); err != nil {
+			// Tear down the MachineRequest, not the MachineSetNode: the old machine would stay
+			// "available" for this set and Omni would simply add it back. With the request gone,
+			// Omni's MachineRequestSet controller immediately creates a replacement request
+			// from the updated configuration (the machine count is unchanged).
+			if err := teardownMachineRequest(ctx, cst, victim); err != nil {
 				logger.Warn("failed to tear down outdated machine during rollout",
 					zap.String("machineRequestSet", setID),
 					zap.String("requestID", victim.req.Metadata().ID()),
@@ -611,19 +712,10 @@ func reconcileMachineRequestSetWithPolicy(
 		return
 	}
 
-	if targetErr != nil {
-		if len(outdated) > 0 {
-			logger.Warn("cannot perform rolling replacement for MachineSet (ensure provider Omni account can read/update MachineSet or MachineRequestSet)",
-				zap.String("machineRequestSet", setID), zap.Int("outdated", len(outdated)), zap.Error(targetErr))
-		}
-
-		return
-	}
-
 	// No outdated machines left: clean up any lingering surge annotation/count.
 	if len(outdated) == 0 {
 		if target.hasTarget {
-			if err := target.setCount(ctx, st, target.targetSize, nil); err != nil {
+			if err := target.setCount(ctx, cst, target.targetSize, nil); err != nil {
 				logger.Warn("failed to finalize rolling replacement target size",
 					zap.String("machineRequestSet", setID), zap.Error(err))
 			}
@@ -654,7 +746,21 @@ func reconcileMachineRequestSetWithPolicy(
 			zap.Int("outdatedCount", len(outdated)),
 		)
 
-		if err := target.setCount(ctx, st, baseSize+surge, &baseSize); err != nil {
+		if target.machineSet == nil {
+			logger.Warn("rolling replacement needs a MachineSet to surge; MachineRequestSets are owned by Omni and cannot be scaled directly",
+				zap.String("machineRequestSet", setID))
+
+			return
+		}
+
+		if alloc := machineSetAllocation(target.machineSet); alloc != nil && alloc.AllocationType == specs.MachineSetSpec_MachineAllocation_Unlimited {
+			logger.Warn("rolling replacement cannot surge a MachineSet with unlimited allocation; use the recreate strategy",
+				zap.String("machineRequestSet", setID))
+
+			return
+		}
+
+		if err := target.setCount(ctx, cst, baseSize+surge, &baseSize); err != nil {
 			logger.Warn("failed to surge MachineSet for rolling replacement",
 				zap.String("machineRequestSet", setID), zap.Error(err))
 		}
@@ -685,7 +791,11 @@ func reconcileMachineRequestSetWithPolicy(
 			zap.Int32("vmid", victim.machine.TypedSpec().Value.Vmid),
 		)
 
-		if err := teardownOutdatedMachine(ctx, st, victim); err != nil {
+		// Only remove the node from the MachineSet. Tearing down its MachineRequest here would
+		// make Omni create yet another request while the set is still surged. Once the node is
+		// gone and the count is restored, Omni scales the MachineRequestSet down and removes the
+		// now unused request first, which deprovisions the old VM.
+		if err := teardownMachineSetNode(ctx, cst, victim); err != nil {
 			logger.Warn("failed to tear down outdated machine during rolling replacement",
 				zap.String("machineRequestSet", setID), zap.String("requestID", victimID), zap.Error(err))
 
@@ -704,50 +814,67 @@ func reconcileMachineRequestSetWithPolicy(
 		nextTarget = &target.targetSize
 	}
 
-	if err := target.setCount(ctx, st, target.targetSize, nextTarget); err != nil {
+	if err := target.setCount(ctx, cst, target.targetSize, nextTarget); err != nil {
 		logger.Warn("failed to restore MachineSet size after tearing down outdated machines",
 			zap.String("machineRequestSet", setID), zap.Int("targetSize", target.targetSize), zap.Error(err))
 	}
 }
 
-func isClusterMachineReadyIfPresent(ctx context.Context, st state.State, logger *zap.Logger, machineUUID string) bool {
+func machineIsLeavingSet(ctx context.Context, cst state.State, machineUUID string) (bool, error) {
 	if machineUUID == "" {
-		return true
+		return false, nil
 	}
 
-	cms, err := safe.StateGetByID[*omni.ClusterMachineStatus](ctx, st, machineUUID)
+	msn, err := safe.StateGetByID[*omni.MachineSetNode](ctx, cst, machineUUID)
 	if err != nil {
-		if !state.IsNotFoundError(err) {
-			// Do not deadlock rolling replacement when the provider's Omni service account
-			// lacks read permission on ClusterMachineStatus; fall back to MachineRequestStatus.
-			logger.Debug("cannot read ClusterMachineStatus; falling back to MachineRequestStatus",
-				zap.String("machineUUID", machineUUID), zap.Error(err))
+		if state.IsNotFoundError(err) {
+			// The machine has not joined the set yet, or was removed from it.
+			return true, nil
 		}
 
-		return true
+		return false, err
+	}
+
+	return msn.Metadata().Phase() == resource.PhaseTearingDown, nil
+}
+
+// isClusterMachineReady reports whether the machine has joined its cluster and is ready.
+// A machine without a ClusterMachineStatus has not joined yet and is not ready.
+func isClusterMachineReady(ctx context.Context, cst state.State, logger *zap.Logger, machineUUID string) bool {
+	if machineUUID == "" {
+		return false
+	}
+
+	cms, err := safe.StateGetByID[*omni.ClusterMachineStatus](ctx, cst, machineUUID)
+	if err != nil {
+		if !state.IsNotFoundError(err) {
+			logger.Debug("cannot read ClusterMachineStatus", zap.String("machineUUID", machineUUID), zap.Error(err))
+		}
+
+		return false
 	}
 
 	return cms.TypedSpec().Value.Ready
 }
 
-func teardownOutdatedMachine(ctx context.Context, st state.State, entry setRequestEntry) error {
+func teardownMachineSetNode(ctx context.Context, cst state.State, entry setRequestEntry) error {
 	machineUUID := cmp.Or(entry.status.TypedSpec().Value.Id, entry.machine.TypedSpec().Value.Uuid)
-	if machineUUID != "" {
-		if msn, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, machineUUID); err == nil {
-			if _, tdErr := st.Teardown(ctx, msn.Metadata(), state.WithTeardownOwner(msn.Metadata().Owner())); tdErr == nil {
-				return nil
-			} else if !errors.Is(tdErr, context.Canceled) {
-				// Fall through to MachineRequest teardown only if MachineSetNode teardown fails.
-				if _, reqErr := st.Teardown(ctx, entry.req.Metadata(), state.WithTeardownOwner(entry.req.Metadata().Owner())); reqErr == nil {
-					return nil
-				}
-
-				return tdErr
-			}
-		}
+	if machineUUID == "" {
+		return fmt.Errorf("machine request %q has no machine UUID", entry.req.Metadata().ID())
 	}
 
-	_, err := st.Teardown(ctx, entry.req.Metadata(), state.WithTeardownOwner(entry.req.Metadata().Owner()))
+	msn, err := safe.StateGetByID[*omni.MachineSetNode](ctx, cst, machineUUID)
+	if err != nil {
+		return err
+	}
+
+	_, err = cst.Teardown(ctx, msn.Metadata(), state.WithTeardownOwner(msn.Metadata().Owner()))
+
+	return err
+}
+
+func teardownMachineRequest(ctx context.Context, cst state.State, entry setRequestEntry) error {
+	_, err := cst.Teardown(ctx, entry.req.Metadata(), state.WithTeardownOwner(entry.req.Metadata().Owner()))
 
 	return err
 }

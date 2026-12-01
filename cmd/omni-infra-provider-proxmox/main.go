@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/luthermonson/go-proxmox"
 	"github.com/siderolabs/omni/client/pkg/client"
 	"github.com/siderolabs/omni/client/pkg/infra"
@@ -181,10 +182,33 @@ var rootCmd = &cobra.Command{
 			logger.Info("editor keepalive enabled; schema remains fixed", zap.Duration("interval", cfg.editorKeepaliveInterval))
 		}
 
+		// The infra provider key cannot read MachineSets, MachineClasses or MachineRequestSets,
+		// nor scale MachineSets. Rollouts of existing machines need an Operator service account.
+		var clusterState state.State
+
+		if cfg.rolloutServiceAccountKey != "" {
+			rolloutOptions := []client.Option{
+				client.WithInsecureSkipTLSVerify(cfg.insecureSkipVerify),
+				client.WithServiceAccount(cfg.rolloutServiceAccountKey),
+			}
+
+			rolloutClient, rolloutErr := client.New(cfg.omniAPIEndpoint, rolloutOptions...)
+			if rolloutErr != nil {
+				return fmt.Errorf("failed to create Omni client for MachineSet rollouts: %w", rolloutErr)
+			}
+			defer rolloutClient.Close() //nolint:errcheck
+
+			clusterState = rolloutClient.Omni().State()
+		} else if cfg.machineSetSyncInterval > 0 {
+			logger.Warn("MachineSet rollouts cannot detect or apply MachineClass / MachineSet changes to existing VMs: " +
+				"set --omni-rollout-service-account-key (OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY) to an Omni service account key with the Operator role")
+		}
+
 		// Periodically reconcile MachineSet / MachineClass updates onto already-provisioned VMs.
 		provider.StartMachineSetUpdater(cmd.Context(), provider.MachineSetUpdaterConfig{
 			Provisioner:   provisioner,
 			State:         omniClient.Omni().State(),
+			ClusterState:  clusterState,
 			Logger:        logger,
 			OmniEndpoint:  cfg.omniAPIEndpoint,
 			ProviderID:    meta.ProviderID,
@@ -214,6 +238,7 @@ var rootCmd = &cobra.Command{
 var cfg struct {
 	omniAPIEndpoint          string
 	serviceAccountKey        string
+	rolloutServiceAccountKey string
 	providerName             string
 	providerDescription      string
 	configFile               string
@@ -243,6 +268,8 @@ func init() {
 		"the endpoint of the Omni API, if not set, defaults to OMNI_ENDPOINT env var.")
 	rootCmd.Flags().StringVar(&meta.ProviderID, "id", meta.ProviderID, "the id of the infra provider, it is used to match the resources with the infra provider label.")
 	rootCmd.Flags().StringVar(&cfg.serviceAccountKey, "omni-service-account-key", os.Getenv("OMNI_SERVICE_ACCOUNT_KEY"), "Omni infrastructure provider key; defaults to OMNI_SERVICE_ACCOUNT_KEY.")
+	rootCmd.Flags().StringVar(&cfg.rolloutServiceAccountKey, "omni-rollout-service-account-key", os.Getenv("OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY"),
+		"Omni service account key with the Operator role, used to roll out MachineSet / MachineClass changes to existing VMs; defaults to OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY.")
 	rootCmd.Flags().StringVar(&cfg.providerName, "provider-name", "Proxmox", "provider name as it appears in Omni")
 	rootCmd.Flags().StringVar(&cfg.providerDescription, "provider-description", "Proxmox infrastructure provider", "Provider description as it appears in Omni")
 	rootCmd.Flags().BoolVar(&cfg.insecureSkipVerify, "insecure-skip-verify", false, "ignores untrusted certs on Omni side")
