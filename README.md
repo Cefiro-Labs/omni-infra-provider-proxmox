@@ -49,13 +49,26 @@ Despite its historical name, `OMNI_SERVICE_ACCOUNT_KEY` must contain an **infras
 docker run -d --name omni-proxmox --restart unless-stopped \
   --mount type=bind,source="$(pwd)/config.yaml",target=/config.yaml,readonly \
   -e OMNI_ENDPOINT -e OMNI_SERVICE_ACCOUNT_KEY \
-  ghcr.io/termibg22/omni-infra-provider-proxmox:v4.1.11 \
+  ghcr.io/termibg22/omni-infra-provider-proxmox:v5.1.0 \
   --config-file /config.yaml
 ```
 
 `v4.1.11` checks VM identity before updates and deletion, preserves unmanaged devices and fixes storage placement, IP allocation and linked clones.
 An older VM without a verifiable UUID or a clone interrupted before its final identity was assigned may need manual review.
 Do not use `latest` to pin a production deployment.
+
+Each release is published under several tags:
+
+| Tag | Points to |
+| --- | --- |
+| `v5.1.0`, `5.1.0` | Exactly that release |
+| `5.1` | The newest `5.1.x` patch release |
+| `5` | The newest `5.x` release |
+| `latest` | The newest stable release |
+| `edge` | The newest build of `main` (not a release) |
+| `main-<sha>` | One build of `main` |
+
+Pin a full version in production; `5.1` picks up patch releases on the next pull.
 
 If requests are stuck at `recordProviderData`, update and restart the provider while keeping the existing requests and VMs. The SDK resumes from the saved checkpoint (`syncHARules`) and records the applied configuration; it does not repeat VM creation or startup. This recovery path is covered by a controller regression test. The configuration now lives in the provider's Machine spec instead of an annotation, avoiding both control-character restrictions and the 16 KiB annotation limit. Older applied-data annotations remain readable for live-update validation.
 
@@ -331,7 +344,7 @@ go build -o ./_out/omni-infra-provider-proxmox ./cmd/omni-infra-provider-proxmox
 
 Run a source build with the same environment variables and `--config-file config.yaml`.
 Cross-compile using `GOOS=linux GOARCH=amd64 CGO_ENABLED=0` or `GOARCH=arm64`.
-The fork's container workflow now runs verification before publishing; main builds use `edge` and stable release tags can update `latest`.
+The fork's container workflow now runs verification before publishing; main builds use `edge`, and stable release tags update the `X.Y`, `X` and `latest` aliases only when they are the newest version of that line (see `hack/ci/image-tags.sh`).
 
 The full integration suite requires Linux 6.8+, `/dev/kvm`, privileged Docker 26+, and a staging image-factory token in `IMAGE_FACTORY_ENTERPRISE_STAGING_TOKEN`.
 Run `sudo -E make run-integration-test` on a disposable test host.
