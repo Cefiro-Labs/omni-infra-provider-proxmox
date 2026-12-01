@@ -1,0 +1,66 @@
+name: Retag Published Container Images
+
+# Adds the X.Y.Z, X.Y, X and latest aliases to images that were already
+# published for release tags, without rebuilding them. The images and their
+# vX.Y.Z digests stay the same; only the alias tags are (re)pointed.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only print the tags that would be pushed
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  retag:
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Retag release images
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          IMAGE_REPO="ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/omni-infra-provider-proxmox"
+
+          for version in $(git tag --list 'v*' | sort -V); do
+            # Tags inherited from upstream (v0.x) were never published to this registry.
+            if ! docker buildx imagetools inspect "${IMAGE_REPO}:${version}" >/dev/null 2>&1; then
+              echo "skip ${version}: no image"
+              continue
+            fi
+
+            targets=()
+            aliases=""
+            for tag in $(hack/ci/image-tags.sh "${version}"); do
+              if [[ "${tag}" != "${version}" ]]; then
+                targets+=(-t "${IMAGE_REPO}:${tag}")
+                aliases="${aliases} ${tag}"
+              fi
+            done
+
+            echo "${version} ->${aliases}"
+
+            if [[ "${DRY_RUN}" != "true" ]]; then
+              docker buildx imagetools create "${targets[@]}" "${IMAGE_REPO}:${version}"
+            fi
+          done

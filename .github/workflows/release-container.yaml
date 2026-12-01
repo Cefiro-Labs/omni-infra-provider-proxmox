@@ -60,14 +60,16 @@ jobs:
           SHA_SHORT=$(git rev-parse --short HEAD)
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             VERSION_TAG="${GITHUB_REF#refs/tags/}"
-            TAGS="-t ${IMAGE_REPO}:${VERSION_TAG}"
-            if [[ "${VERSION_TAG}" != *-* ]]; then
-              TAGS="${TAGS} -t ${IMAGE_REPO}:latest"
-            fi
+            # vX.Y.Z and X.Y.Z, plus X.Y, X and latest when this is the newest version of that line.
+            TAGS=""
+            for tag in $(hack/ci/image-tags.sh "${VERSION_TAG}"); do
+              TAGS="${TAGS} -t ${IMAGE_REPO}:${tag}"
+            done
           else
             VERSION_TAG="main-${SHA_SHORT}"
             TAGS="-t ${IMAGE_REPO}:${VERSION_TAG} -t ${IMAGE_REPO}:edge"
           fi
+          echo "Image tags:${TAGS}"
           echo "version_tag=${VERSION_TAG}" >> "$GITHUB_OUTPUT"
           echo "sha_short=${SHA_SHORT}" >> "$GITHUB_OUTPUT"
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
@@ -97,6 +99,14 @@ jobs:
             --build-arg=TAG="${{ steps.meta.outputs.version_tag }}" \
             --build-arg=ABBREV_TAG="${{ steps.meta.outputs.version_tag }}" \
             --build-arg=SHA="${{ steps.meta.outputs.sha_short }}" \
+            --label=org.opencontainers.image.source="${{ github.server_url }}/${{ github.repository }}" \
+            --label=org.opencontainers.image.version="${{ steps.meta.outputs.version_tag }}" \
+            --label=org.opencontainers.image.revision="${{ github.sha }}" \
+            --label=org.opencontainers.image.licenses=MPL-2.0 \
+            --annotation="index:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --annotation="index:org.opencontainers.image.version=${{ steps.meta.outputs.version_tag }}" \
+            --annotation="index:org.opencontainers.image.revision=${{ github.sha }}" \
+            --annotation="index:org.opencontainers.image.description=Omni infrastructure provider for Proxmox VE" \
             --push \
             ${{ steps.meta.outputs.tags }} \
             .
