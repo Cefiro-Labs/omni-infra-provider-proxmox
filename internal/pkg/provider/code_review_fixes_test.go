@@ -148,6 +148,15 @@ func TestRollingReplacementProvisionsNewThenDeprovisionsOld(t *testing.T) {
 	recordAppliedProviderData(machine3, newProvider)
 	require.NoError(t, st.Create(ctx, machine3))
 
+	// Without a MachineSetNode the replacement has not joined the cluster yet: keep waiting.
+	require.NoError(t, syncProvisionedMachines(ctx, cfg, zap.NewNop()))
+
+	gotMSN1, err = safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn1.Metadata().ID())
+	require.NoError(t, err)
+	require.Equal(t, resource.PhaseRunning, gotMSN1.Metadata().Phase())
+
+	require.NoError(t, st.Create(ctx, omni.NewMachineSetNode("uuid-3", ms)))
+
 	cms3 := omni.NewClusterMachineStatus("uuid-3")
 	cms3.TypedSpec().Value.Ready = true
 	require.NoError(t, st.Create(ctx, cms3))
@@ -158,6 +167,19 @@ func TestRollingReplacementProvisionsNewThenDeprovisionsOld(t *testing.T) {
 	gotMSN1, err = safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn1.Metadata().ID())
 	require.NoError(t, err)
 	require.Equal(t, resource.PhaseTearingDown, gotMSN1.Metadata().Phase())
+
+	msCur, err = safe.StateGetByID[*omni.MachineSet](ctx, st, setID)
+	require.NoError(t, err)
+	require.Equal(t, uint32(2), msCur.TypedSpec().Value.MachineClass.MachineCount)
+
+	// The old request must not be torn down by the provider: Omni removes it when it scales
+	// the MachineRequestSet down, otherwise it would create an extra replacement request.
+	gotReq1, err := safe.StateGetByID[*infra.MachineRequest](ctx, st, "req-1")
+	require.NoError(t, err)
+	require.Equal(t, resource.PhaseRunning, gotReq1.Metadata().Phase())
+
+	// While req-1 is still leaving the set, a new tick must not surge again.
+	require.NoError(t, syncProvisionedMachines(ctx, cfg, zap.NewNop()))
 
 	msCur, err = safe.StateGetByID[*omni.MachineSet](ctx, st, setID)
 	require.NoError(t, err)
@@ -660,11 +682,16 @@ func (s deniedClusterMachineState) Get(ctx context.Context, ptr resource.Pointer
 	return s.State.Get(ctx, ptr, opts...)
 }
 
-func TestIsClusterMachineReadyFallsBackOnPermissionOrReadError(t *testing.T) {
+func TestIsClusterMachineReadyRequiresAReadyClusterMachine(t *testing.T) {
 	t.Parallel()
 
+	// A read error must not let a rollout delete the old machine early.
 	st := deniedClusterMachineState{State: state.WrapCore(inmem.NewState())}
-	require.True(t, isClusterMachineReadyIfPresent(context.Background(), st, zap.NewNop(), "uuid-1"))
+	require.False(t, isClusterMachineReady(context.Background(), st, zap.NewNop(), "uuid-1"))
+
+	// A replacement that has not joined its cluster yet is not ready.
+	empty := state.WrapCore(inmem.NewState())
+	require.False(t, isClusterMachineReady(context.Background(), empty, zap.NewNop(), "uuid-1"))
 }
 
 func TestRolloutRecreateStrategyTearsDownOldNodesFirst(t *testing.T) {
@@ -697,20 +724,27 @@ func TestRolloutRecreateStrategyTearsDownOldNodesFirst(t *testing.T) {
 		Strategy:    MachineSetUpdateStrategyRolling,
 	}
 
-	// Recreate with default max_unavailable=0 tears down ALL outdated nodes without surging MachineCount.
+	// Recreate with default max_unavailable=0 tears down ALL outdated machine requests without surging
+	// MachineCount, so that Omni creates replacement requests from the updated MachineRequestSet.
 	require.NoError(t, syncProvisionedMachines(ctx, cfg, zap.NewNop()))
 
 	msCur, err := safe.StateGetByID[*omni.MachineSet](ctx, st, setID)
 	require.NoError(t, err)
 	require.Equal(t, uint32(2), msCur.TypedSpec().Value.MachineClass.MachineCount)
 
-	got1, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn1.Metadata().ID())
-	require.NoError(t, err)
-	require.Equal(t, resource.PhaseTearingDown, got1.Metadata().Phase())
+	for _, reqID := range []string{"req-1", "req-2"} {
+		gotReq, getErr := safe.StateGetByID[*infra.MachineRequest](ctx, st, reqID)
+		require.NoError(t, getErr)
+		require.Equal(t, resource.PhaseTearingDown, gotReq.Metadata().Phase())
+	}
 
-	got2, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn2.Metadata().ID())
-	require.NoError(t, err)
-	require.Equal(t, resource.PhaseTearingDown, got2.Metadata().Phase())
+	// The MachineSetNodes are left to Omni: tearing them down would only make the old,
+	// still available machines rejoin the set.
+	for _, msn := range []*omni.MachineSetNode{msn1, msn2} {
+		got, getErr := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn.Metadata().ID())
+		require.NoError(t, getErr)
+		require.Equal(t, resource.PhaseRunning, got.Metadata().Phase())
+	}
 }
 
 func TestRolloutRollingWithMaxSurge2AndMachineSetAnnotations(t *testing.T) {
@@ -810,13 +844,19 @@ func TestRolloutRollingZeroSurgeAndOnDelete(t *testing.T) {
 
 	require.NoError(t, syncProvisionedMachines(ctx, cfg, zap.NewNop()))
 
-	got1, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn1.Metadata().ID())
+	got1, err := safe.StateGetByID[*infra.MachineRequest](ctx, st, "zs-1")
 	require.NoError(t, err)
 	require.Equal(t, resource.PhaseTearingDown, got1.Metadata().Phase())
 
-	got2, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn2.Metadata().ID())
+	got2, err := safe.StateGetByID[*infra.MachineRequest](ctx, st, "zs-2")
 	require.NoError(t, err)
 	require.Equal(t, resource.PhaseRunning, got2.Metadata().Phase())
+
+	for _, msn := range []*omni.MachineSetNode{msn1, msn2} {
+		gotMSN, getErr := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn.Metadata().ID())
+		require.NoError(t, getErr)
+		require.Equal(t, resource.PhaseRunning, gotMSN.Metadata().Phase())
+	}
 
 	gotOD, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msnOD.Metadata().ID())
 	require.NoError(t, err)

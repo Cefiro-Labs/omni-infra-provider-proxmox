@@ -37,8 +37,16 @@ const providerDataHashAnnotation = "proxmox.omni.siderolabs.io/provider-data-has
 // MachineSetUpdaterConfig configures the background reconciler that applies
 // MachineSet / MachineClass updates to already-provisioned VMs.
 type MachineSetUpdaterConfig struct {
-	Provisioner   *Provisioner
-	State         state.State
+	Provisioner *Provisioner
+	// State is the provider's own Omni state (infra provider key). It is used for
+	// MachineRequests, MachineRequestStatuses and the provider's Machine resources.
+	State state.State
+	// ClusterState is an Omni state authenticated with a service account that has at
+	// least the Operator role. Infra provider keys cannot read or change MachineSets,
+	// MachineClasses, MachineRequestSets, MachineSetNodes or ClusterMachineStatuses, so
+	// rollouts of existing machines need this second credential. When nil, State is used,
+	// which only works with an in-process or admin state (tests).
+	ClusterState  state.State
 	Logger        *zap.Logger
 	OmniEndpoint  string
 	ProviderID    string
@@ -111,12 +119,17 @@ func syncProvisionedMachines(ctx context.Context, cfg MachineSetUpdaterConfig, l
 		}
 	}
 
+	cst := cfg.ClusterState
+	if cst == nil {
+		cst = st
+	}
+
 	for _, setID := range slices.Sorted(maps.Keys(bySet)) {
-		reconcileMachineRequestSet(ctx, st, cfg.Provisioner, logger, setID, bySet[setID], strategy)
+		reconcileMachineRequestSet(ctx, rolloutStates{provider: st, cluster: cst}, cfg.Provisioner, logger, setID, bySet[setID], strategy)
 	}
 
 	for _, req := range standalone {
-		reconcileSingleProvisionedRequest(ctx, st, cfg.Provisioner, logger, req)
+		reconcileSingleProvisionedRequest(ctx, st, cfg.Provisioner, logger, req, req.TypedSpec().Value.ProviderData)
 	}
 
 	return nil
@@ -128,6 +141,7 @@ func reconcileSingleProvisionedRequest(
 	prov *Provisioner,
 	logger *zap.Logger,
 	req *infra.MachineRequest,
+	desiredProviderData string,
 ) bool {
 	reqID := req.Metadata().ID()
 
@@ -141,7 +155,7 @@ func reconcileSingleProvisionedRequest(
 		return false
 	}
 
-	desiredHash := hashProviderData(req.TypedSpec().Value.ProviderData)
+	desiredHash := hashProviderData(desiredProviderData)
 	currentHash, _ := machine.Metadata().Annotations().Get(providerDataHashAnnotation)
 
 	if currentHash == desiredHash {
@@ -162,7 +176,15 @@ func reconcileSingleProvisionedRequest(
 		return false
 	}
 
-	if reconcileErr := prov.ReconcileExistingMachine(ctx, logger, machine, req); reconcileErr != nil {
+	// Omni never rewrites ProviderData on an existing MachineRequest, so the desired
+	// configuration of a set member comes from its MachineRequestSet / MachineClass.
+	desiredReq := req
+	if desiredProviderData != req.TypedSpec().Value.ProviderData {
+		desiredReq = req.DeepCopy().(*infra.MachineRequest) //nolint:forcetypeassert,errcheck
+		desiredReq.TypedSpec().Value.ProviderData = desiredProviderData
+	}
+
+	if reconcileErr := prov.ReconcileExistingMachine(ctx, logger, machine, desiredReq); reconcileErr != nil {
 		logger.Warn("failed to reconcile MachineSet update on existing VM",
 			zap.String("requestID", reqID),
 			zap.Int32("vmid", machine.TypedSpec().Value.Vmid),
@@ -176,7 +198,7 @@ func reconcileSingleProvisionedRequest(
 		m.TypedSpec().Value.Node = machine.TypedSpec().Value.Node
 		m.TypedSpec().Value.Pool = machine.TypedSpec().Value.Pool
 		m.TypedSpec().Value.HaRegistered = machine.TypedSpec().Value.HaRegistered
-		recordAppliedProviderData(m, req.TypedSpec().Value.ProviderData)
+		recordAppliedProviderData(m, desiredProviderData)
 
 		return nil
 	}, state.WithUpdateOwner(machine.Metadata().Owner()))

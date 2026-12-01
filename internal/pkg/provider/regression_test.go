@@ -538,7 +538,7 @@ func TestLegacyMachineBaselineDoesNotTouchProxmox(t *testing.T) {
 	require.NoError(t, st.Create(t.Context(), status))
 	require.NoError(t, st.Create(t.Context(), machine))
 	// A nil Proxmox client deliberately makes any attempted VM mutation fail.
-	reconcileSingleProvisionedRequest(t.Context(), st, NewProvisioner(nil), zap.NewNop(), req)
+	reconcileSingleProvisionedRequest(t.Context(), st, NewProvisioner(nil), zap.NewNop(), req, req.TypedSpec().Value.ProviderData)
 	stored, err := st.Get(t.Context(), machine.Metadata())
 	require.NoError(t, err)
 
