@@ -50,7 +50,7 @@ func readIPAllocations(machine *resources.Machine) (map[string]ipAllocation, err
 // Allocate in a separate provision step so reservations are committed to Omni
 // before Cloud-Init is uploaded or the VM boots. Restore actual reservations,
 // rather than guessing addresses from VM names or VMID ordering after a restart.
-func (p *Provisioner) allocateMachineIPs(ctx context.Context, _ *zap.Logger, pctx provision.Context[*resources.Machine]) error {
+func (p *Provisioner) allocateMachineIPs(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine]) error {
 	var data Data
 	if err := pctx.UnmarshalProviderData(&data); err != nil {
 		return err
@@ -83,7 +83,7 @@ func (p *Provisioner) allocateMachineIPs(ctx context.Context, _ *zap.Logger, pct
 	p.ipAllocationMu.Lock()
 	defer p.ipAllocationMu.Unlock()
 
-	if err := p.restoreIPAllocations(ctx, pctx.GetRequestID()); err != nil {
+	if err := p.restoreIPAllocations(ctx, logger, pctx.GetRequestID()); err != nil {
 		return err
 	}
 
@@ -146,7 +146,11 @@ func (allocator *ipPoolAllocator) allocateInterfaces(requestID string, pools map
 	return nil
 }
 
-func (p *Provisioner) restoreIPAllocations(ctx context.Context, currentRequest string) error {
+func (p *Provisioner) restoreIPAllocations(ctx context.Context, logger *zap.Logger, currentRequest string) error {
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+
 	machines, err := safe.StateListAll[*resources.Machine](ctx, p.machineState)
 	if err != nil {
 		return fmt.Errorf("failed to restore IP allocations: %w", err)
@@ -154,20 +158,41 @@ func (p *Provisioner) restoreIPAllocations(ctx context.Context, currentRequest s
 
 	known := map[string]bool{currentRequest: true}
 	for machine := range machines.All() {
+		if machine.TypedSpec().Value.Vmid == 0 && machine.TypedSpec().Value.Failure != "" {
+			continue
+		}
+
 		known[machine.Metadata().ID()] = true
 	}
 
 	p.ipAllocator.pruneOwners(known)
 
 	for machine := range machines.All() {
+		id := machine.Metadata().ID()
+		if !known[id] {
+			continue
+		}
+
 		saved, readErr := readIPAllocations(machine)
 		if readErr != nil {
-			return readErr
+			if id == currentRequest {
+				return readErr
+			}
+
+			logger.Warn("ignoring corrupted persisted IP allocations on unrelated machine",
+				zap.String("machine", id), zap.Error(readErr))
+
+			continue
 		}
 
 		for iface, allocation := range saved {
-			if reserveErr := p.ipAllocator.Reserve(allocation.Pool, machine.Metadata().ID()+"/"+iface, allocation.Address); reserveErr != nil {
-				return reserveErr
+			if reserveErr := p.ipAllocator.Reserve(allocation.Pool, id+"/"+iface, allocation.Address); reserveErr != nil {
+				if id == currentRequest {
+					return reserveErr
+				}
+
+				logger.Warn("ignoring conflicting persisted IP allocation on unrelated machine",
+					zap.String("machine", id), zap.String("interface", iface), zap.Error(reserveErr))
 			}
 		}
 	}

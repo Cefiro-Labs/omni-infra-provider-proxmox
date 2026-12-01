@@ -46,8 +46,38 @@ func (d *Data) Validate() error {
 		return fmt.Errorf("secure_boot requires bios: ovmf")
 	}
 
-	if d.HA != nil && d.HA.ResourceAffinity != "" && d.HA.ResourceAffinity != "positive" && d.HA.ResourceAffinity != "negative" {
-		return fmt.Errorf("ha.resource_affinity must be positive, negative or none")
+	if d.HA != nil {
+		if d.HA.ResourceAffinity != "" && d.HA.ResourceAffinity != "positive" && d.HA.ResourceAffinity != "negative" {
+			return fmt.Errorf("ha.resource_affinity must be positive, negative or none")
+		}
+
+		if (d.HA.MaxRestart != nil && *d.HA.MaxRestart < 0) || (d.HA.MaxRelocate != nil && *d.HA.MaxRelocate < 0) {
+			return fmt.Errorf("ha.max_restart and ha.max_relocate must be nonnegative")
+		}
+	}
+
+	if d.Replication != nil {
+		if !validLimit(d.Replication.RateLimit) {
+			return fmt.Errorf("replication.rate_limit must be finite and nonnegative")
+		}
+
+		if d.Replication.Enabled && d.Node != "" && strings.TrimSpace(d.Replication.TargetNode) == d.Node {
+			return fmt.Errorf("replication.target_node cannot be the same as target node %q", d.Node)
+		}
+	}
+
+	if d.FirewallOptions != nil {
+		for _, policy := range []struct {
+			name  string
+			value string
+		}{
+			{"policy_in", d.FirewallOptions.PolicyIn},
+			{"policy_out", d.FirewallOptions.PolicyOut},
+		} {
+			if policy.value != "" && policy.value != "ACCEPT" && policy.value != "DROP" && policy.value != "REJECT" {
+				return fmt.Errorf("firewall_options.%s must be ACCEPT, DROP or REJECT", policy.name)
+			}
+		}
 	}
 
 	if err := d.validateDisks(); err != nil {
@@ -138,12 +168,21 @@ func (d *Data) validateBonds(nics []NIC) error {
 	members := map[string]bool{}
 
 	names := map[string]bool{}
-	for _, bond := range d.Bonds {
-		if names[bond.Name] {
-			return fmt.Errorf("duplicate bond name %q", bond.Name)
+	for i, bond := range d.Bonds {
+		if bond.MTU < 0 {
+			return fmt.Errorf("bond %d: MTU must be nonnegative", i)
 		}
 
-		names[bond.Name] = true
+		name := strings.TrimSpace(bond.Name)
+		if name == "" {
+			name = fmt.Sprintf("bond%d", i)
+		}
+
+		if names[name] {
+			return fmt.Errorf("duplicate bond name %q", name)
+		}
+
+		names[name] = true
 		if bond.IPPool != "" {
 			if _, _, _, err := parseIPPool(bond.IPPool); err != nil {
 				return err

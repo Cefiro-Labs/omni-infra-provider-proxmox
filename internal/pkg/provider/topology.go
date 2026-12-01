@@ -589,8 +589,28 @@ func (p *Provisioner) applyClonedVMConfigAndResize(
 		vmOptions = append(vmOptions, proxmox.VirtualMachineOption{Name: "protection", Value: 1})
 	}
 
+	if data.SerialConsole {
+		vmOptions = append(vmOptions, proxmox.VirtualMachineOption{Name: "serial0", Value: "socket"})
+	}
+
+	if data.VGA != "" {
+		vmOptions = append(vmOptions, proxmox.VirtualMachineOption{Name: "vga", Value: data.VGA})
+	}
+
+	if data.MachineType != "" {
+		vmOptions = append(vmOptions, proxmox.VirtualMachineOption{Name: "machine", Value: data.MachineType})
+	}
+
+	if data.SCSIHW != "" {
+		vmOptions = append(vmOptions, proxmox.VirtualMachineOption{Name: "scsihw", Value: data.SCSIHW})
+	}
+
 	if data.NUMA {
 		vmOptions = append(vmOptions, proxmox.VirtualMachineOption{Name: "numa", Value: 1})
+	}
+
+	if data.Hugepages != "" {
+		vmOptions = append(vmOptions, proxmox.VirtualMachineOption{Name: "hugepages", Value: formatHugepagesOption(data.Hugepages)})
 	}
 
 	if data.Balloon != nil && !*data.Balloon {
@@ -764,6 +784,19 @@ func (p *Provisioner) applyVMFirewallOptions(ctx context.Context, _ *zap.Logger,
 	return nil
 }
 
+func formatHugepagesOption(raw string) string {
+	switch raw {
+	case "2MB", "2":
+		return "2"
+	case "1GB", "1024":
+		return "1024"
+	case "any":
+		return "any"
+	default:
+		return raw
+	}
+}
+
 func (p *Provisioner) reconcileReplicationJob(ctx context.Context, logger *zap.Logger, vmid int32, currentNode string, data Data) error {
 	if vmid == 0 || data.Replication == nil {
 		return nil
@@ -831,21 +864,31 @@ func (p *Provisioner) reconcileReplicationJob(ctx context.Context, logger *zap.L
 }
 
 func (p *Provisioner) pickReplicationTargetNode(ctx context.Context, currentNode string, data Data) string {
+	nodes, err := p.proxmoxClient.Nodes(ctx)
+	if err != nil {
+		return ""
+	}
+
+	online := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		if n != nil && n.Status == "online" {
+			online[n.Node] = true
+		}
+	}
+
 	if data.NodeGroup != "" {
-		if groupNodes, err := p.resolveNodeGroupNodes(ctx, data.NodeGroup); err == nil {
+		if groupNodes, groupErr := p.resolveNodeGroupNodes(ctx, data.NodeGroup); groupErr == nil {
 			for _, n := range groupNodes {
-				if n != currentNode {
+				if n != currentNode && online[n] {
 					return n
 				}
 			}
 		}
 	}
 
-	if nodes, err := p.proxmoxClient.Nodes(ctx); err == nil {
-		for _, n := range nodes {
-			if n != nil && n.Status == "online" && n.Node != currentNode {
-				return n.Node
-			}
+	for _, n := range nodes {
+		if n != nil && n.Status == "online" && n.Node != currentNode {
+			return n.Node
 		}
 	}
 

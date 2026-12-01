@@ -253,15 +253,15 @@ func (d *Data) normalizeGeneralAndOS() {
 			d.Protection = g.Protection || d.Protection
 		}
 
-		if g.OnBoot != nil && d.OnBoot == nil {
+		if g.OnBoot != nil {
 			d.OnBoot = g.OnBoot
 		}
 
-		if g.AutoCreatePool != nil && d.AutoCreatePool == nil {
+		if g.AutoCreatePool != nil {
 			d.AutoCreatePool = g.AutoCreatePool
 		}
 
-		if len(g.Tags) > 0 && len(d.Tags) == 0 {
+		if len(g.Tags) > 0 {
 			d.Tags = g.Tags
 		}
 	}
@@ -272,15 +272,15 @@ func (d *Data) normalizeGeneralAndOS() {
 		d.TemplateVMID = cmp.Or(o.TemplateVMID, d.TemplateVMID)
 		d.Architecture = cmp.Or(o.Architecture, d.Architecture)
 
-		if o.FullClone != nil && d.FullClone == nil {
+		if o.FullClone != nil {
 			d.FullClone = o.FullClone
 		}
 
-		if len(o.TalosExtensions) > 0 && len(d.TalosExtensions) == 0 {
+		if len(o.TalosExtensions) > 0 {
 			d.TalosExtensions = o.TalosExtensions
 		}
 
-		if len(o.ExtraKernelArgs) > 0 && len(d.ExtraKernelArgs) == 0 {
+		if len(o.ExtraKernelArgs) > 0 {
 			d.ExtraKernelArgs = o.ExtraKernelArgs
 		}
 	}
@@ -314,7 +314,7 @@ func (d *Data) normalizeSystemAndCompute() {
 			d.SerialConsole = s.SerialConsole || d.SerialConsole
 		}
 
-		if s.RNG != nil && d.RNG == nil {
+		if s.RNG != nil {
 			d.RNG = s.RNG
 		}
 	}
@@ -335,7 +335,7 @@ func (d *Data) normalizeSystemAndCompute() {
 			d.NUMA = c.NUMA || d.NUMA
 		}
 
-		if c.Balloon != nil && d.Balloon == nil {
+		if c.Balloon != nil {
 			d.Balloon = c.Balloon
 		}
 	}
@@ -343,39 +343,39 @@ func (d *Data) normalizeSystemAndCompute() {
 
 func (d *Data) normalizeNetworkFirewallPassthrough() {
 	if n := d.Network; n != nil {
-		if len(n.NICs) > 0 && len(d.NICs) == 0 {
+		if len(n.NICs) > 0 {
 			d.NICs = n.NICs
 		}
 
-		if len(n.Bonds) > 0 && len(d.Bonds) == 0 {
+		if len(n.Bonds) > 0 {
 			d.Bonds = n.Bonds
 		}
 
-		if len(n.DNSServers) > 0 && len(d.DNSServers) == 0 {
+		if len(n.DNSServers) > 0 {
 			d.DNSServers = n.DNSServers
 		}
 
-		if len(n.DNSSearchDomains) > 0 && len(d.DNSSearchDomains) == 0 {
+		if len(n.DNSSearchDomains) > 0 {
 			d.DNSSearchDomains = n.DNSSearchDomains
 		}
 	}
 
 	if fw := d.Firewall; fw != nil {
-		if len(fw.SecurityGroups) > 0 && len(d.SecurityGroups) == 0 {
+		if len(fw.SecurityGroups) > 0 {
 			d.SecurityGroups = fw.SecurityGroups
 		}
 
-		if fw.Options != nil && d.FirewallOptions == nil {
+		if fw.Options != nil {
 			d.FirewallOptions = fw.Options
 		}
 	}
 
 	if p := d.Passthrough; p != nil {
-		if len(p.PCIDevices) > 0 && len(d.PCIDevices) == 0 {
+		if len(p.PCIDevices) > 0 {
 			d.PCIDevices = p.PCIDevices
 		}
 
-		if len(p.USBDevices) > 0 && len(d.USBDevices) == 0 {
+		if len(p.USBDevices) > 0 {
 			d.USBDevices = p.USBDevices
 		}
 	}
@@ -730,7 +730,7 @@ func (d *Data) EffectiveDisks() []Disk {
 			selector = d.StorageSelector
 		}
 
-		disks = append(disks, Disk{
+		disk := Disk{
 			Storage:         storage,
 			StorageSelector: selector,
 			Size:            add.DiskSize,
@@ -740,7 +740,25 @@ func (d *Data) EffectiveDisks() []Disk {
 			IOThread:        add.DiskIOThread,
 			Cache:           add.DiskCache,
 			AIO:             add.DiskAIO,
-		})
+		}
+
+		if d.WorkloadProfile == "storage-node" {
+			disk.Cache = cmp.Or(disk.Cache, d.DiskCache)
+			disk.AIO = cmp.Or(disk.AIO, d.DiskAIO)
+			if !d.isExplicit("disk_ssd") {
+				disk.SSD = true
+			}
+
+			if !d.isExplicit("disk_discard") {
+				disk.Discard = true
+			}
+
+			if !d.isExplicit("disk_iothread") {
+				disk.IOThread = true
+			}
+		}
+
+		disks = append(disks, disk)
 	}
 
 	return disks
@@ -749,6 +767,8 @@ func (d *Data) EffectiveDisks() []Disk {
 // EffectiveNICs resolves the complete ordered list of VM network interfaces by merging
 // the unified `nics` array with legacy `network_bridge`/`vlan`/`network_firewall` and `additional_nics`.
 func (d *Data) EffectiveNICs() []NIC {
+	d.Normalize()
+
 	nics := make([]NIC, 0, max(1, len(d.NICs))+len(d.AdditionalNICs))
 
 	if len(d.NICs) > 0 {

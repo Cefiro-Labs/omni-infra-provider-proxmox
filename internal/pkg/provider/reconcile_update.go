@@ -10,7 +10,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,18 +38,19 @@ const providerDataHashAnnotation = "proxmox.omni.siderolabs.io/provider-data-has
 // MachineSet / MachineClass updates to already-provisioned VMs.
 type MachineSetUpdaterConfig struct {
 	Provisioner   *Provisioner
+	State         state.State
 	Logger        *zap.Logger
 	OmniEndpoint  string
 	ProviderID    string
+	Strategy      MachineSetUpdateStrategy
 	ClientOptions []client.Option
 	Interval      time.Duration
 }
 
 // StartMachineSetUpdater periodically inspects provisioned MachineRequests in Omni
-// and reconciles any changes in ProviderData (disks, NICs, CPU/RAM, node_group, HA,
-// security groups, tags, pools) onto the existing Proxmox VMs.
+// and reconciles any changes in ProviderData (rolling replacement or live updates).
 func StartMachineSetUpdater(ctx context.Context, cfg MachineSetUpdaterConfig) {
-	if cfg.Interval <= 0 || cfg.Provisioner == nil || cfg.OmniEndpoint == "" {
+	if cfg.Interval <= 0 || cfg.Provisioner == nil || (cfg.State == nil && cfg.OmniEndpoint == "") {
 		return
 	}
 
@@ -74,13 +77,16 @@ func StartMachineSetUpdater(ctx context.Context, cfg MachineSetUpdaterConfig) {
 }
 
 func syncProvisionedMachines(ctx context.Context, cfg MachineSetUpdaterConfig, logger *zap.Logger) error {
-	c, err := client.New(cfg.OmniEndpoint, cfg.ClientOptions...)
-	if err != nil {
-		return err
-	}
-	defer c.Close() //nolint:errcheck
+	st := cfg.State
+	if st == nil {
+		c, err := client.New(cfg.OmniEndpoint, cfg.ClientOptions...)
+		if err != nil {
+			return err
+		}
+		defer c.Close() //nolint:errcheck
 
-	st := c.Omni().State()
+		st = c.Omni().State()
+	}
 
 	requests, err := safe.StateListAll[*infra.MachineRequest](
 		ctx,
@@ -91,11 +97,46 @@ func syncProvisionedMachines(ctx context.Context, cfg MachineSetUpdaterConfig, l
 		return err
 	}
 
+	strategy := cmp.Or(cfg.Strategy, MachineSetUpdateStrategyReplace)
+
+	bySet := map[string][]*infra.MachineRequest{}
+
+	var standalone []*infra.MachineRequest
+
 	for req := range requests.All() {
-		if req.Metadata().Phase() != resource.PhaseRunning {
+		if setID, ok := req.Metadata().Labels().Get(omni.LabelMachineRequestSet); ok && setID != "" {
+			bySet[setID] = append(bySet[setID], req)
+		} else if req.Metadata().Phase() == resource.PhaseRunning {
+			standalone = append(standalone, req)
+		}
+	}
+
+	for _, setID := range slices.Sorted(maps.Keys(bySet)) {
+		setReqs := bySet[setID]
+		if strategy == MachineSetUpdateStrategyReplace {
+			reconcileMachineRequestSetRolling(ctx, st, logger, setID, setReqs)
+
 			continue
 		}
 
+		needsReplace := false
+
+		for _, req := range setReqs {
+			if req.Metadata().Phase() != resource.PhaseRunning {
+				continue
+			}
+
+			if reconcileSingleProvisionedRequest(ctx, st, cfg.Provisioner, logger, req) {
+				needsReplace = true
+			}
+		}
+
+		if needsReplace {
+			reconcileMachineRequestSetRolling(ctx, st, logger, setID, setReqs)
+		}
+	}
+
+	for _, req := range standalone {
 		reconcileSingleProvisionedRequest(ctx, st, cfg.Provisioner, logger, req)
 	}
 
@@ -108,24 +149,24 @@ func reconcileSingleProvisionedRequest(
 	prov *Provisioner,
 	logger *zap.Logger,
 	req *infra.MachineRequest,
-) {
+) bool {
 	reqID := req.Metadata().ID()
 
 	status, err := safe.StateGetByID[*infra.MachineRequestStatus](ctx, st, reqID)
 	if err != nil || status.TypedSpec().Value.Stage != specs.MachineRequestStatusSpec_PROVISIONED {
-		return
+		return false
 	}
 
 	machine, err := safe.StateGetByID[*resources.Machine](ctx, st, reqID)
 	if err != nil || machine.TypedSpec().Value.Vmid == 0 {
-		return
+		return false
 	}
 
 	desiredHash := hashProviderData(req.TypedSpec().Value.ProviderData)
 	currentHash, _ := machine.Metadata().Annotations().Get(providerDataHashAnnotation)
 
 	if currentHash == desiredHash {
-		return
+		return false
 	}
 
 	// Adopt legacy machines without changing their hardware on first observation.
@@ -139,7 +180,7 @@ func reconcileSingleProvisionedRequest(
 			logger.Warn("failed to record initial provider data", zap.Error(err))
 		}
 
-		return
+		return false
 	}
 
 	if reconcileErr := prov.ReconcileExistingMachine(ctx, logger, machine, req); reconcileErr != nil {
@@ -149,7 +190,7 @@ func reconcileSingleProvisionedRequest(
 			zap.Error(reconcileErr),
 		)
 
-		return
+		return errors.Is(reconcileErr, errRequiresReprovisioning)
 	}
 
 	_, err = safe.StateUpdateWithConflicts(ctx, st, machine.Metadata(), func(m *resources.Machine) error {
@@ -163,6 +204,8 @@ func reconcileSingleProvisionedRequest(
 	if err != nil {
 		logger.Warn("failed to persist reconciled machine state", zap.String("requestID", reqID), zap.Error(err))
 	}
+
+	return false
 }
 
 func hashProviderData(providerData string) string {
@@ -194,6 +237,9 @@ func (p *Provisioner) ReconcileExistingMachine(
 		logger = zap.NewNop()
 	}
 
+	unlock := p.lockMachine(machineRequest.Metadata().ID())
+	defer unlock()
+
 	spec := machine.TypedSpec().Value
 	if spec.Vmid == 0 {
 		return nil
@@ -208,9 +254,18 @@ func (p *Provisioner) ReconcileExistingMachine(
 
 	data.ApplyWorkloadProfile()
 
-	var managedSlots deviceSlotCounts
+	var (
+		managedSlots deviceSlotCounts
+		prevData     *Data
+	)
 
 	if previous, ok := appliedProviderData(machine); ok {
+		var parsed Data
+		if yaml.Unmarshal([]byte(previous), &parsed) == nil {
+			parsed.ApplyWorkloadProfile()
+			prevData = &parsed
+		}
+
 		var err error
 
 		managedSlots, err = validateLiveUpdate(previous, data)
@@ -248,12 +303,14 @@ func (p *Provisioner) ReconcileExistingMachine(
 	}
 
 	// 3. Reconcile NICs, CPU, Memory, Tags, PCI/USB mappings, and VM metadata
-	if err := p.reconcileVMConfigOptions(ctx, logger, vm, data, machineRequestSet, managedSlots); err != nil {
+	if err := p.reconcileVMConfigOptions(ctx, logger, vm, data, prevData, machineRequestSet, managedSlots); err != nil {
 		return err
 	}
 
 	// 4. Reconcile Resource Pool
 	if poolValue := cmp.Or(data.Pool, machineRequestSet); poolValue != "" && poolValue != spec.Pool {
+		oldPool := spec.Pool
+
 		p.poolMu.Lock()
 		poolErr := p.ensurePool(ctx, logger, poolValue, machineRequestSet, data.AutoCreatePool)
 		p.poolMu.Unlock()
@@ -268,6 +325,10 @@ func (p *Provisioner) ReconcileExistingMachine(
 		}
 
 		spec.Pool = poolValue
+
+		if oldPool != "" {
+			p.cleanupPool(ctx, logger, oldPool)
+		}
 	}
 
 	// 5. Reconcile Firewall Options, Security Groups, and Storage Replication Jobs
@@ -279,7 +340,11 @@ func (p *Provisioner) ReconcileExistingMachine(
 		return err
 	}
 
-	if err := p.reconcileReplicationJob(ctx, logger, spec.Vmid, spec.Node, data); err != nil {
+	if data.Replication == nil && prevData != nil && prevData.Replication != nil && prevData.Replication.Enabled {
+		if err := p.cleanupReplicationJobs(ctx, logger, spec.Vmid); err != nil {
+			return err
+		}
+	} else if err := p.reconcileReplicationJob(ctx, logger, spec.Vmid, spec.Node, data); err != nil {
 		return err
 	}
 
@@ -424,10 +489,15 @@ func (p *Provisioner) reconcileVMDisks(ctx context.Context, logger *zap.Logger, 
 		return err
 	}
 
+	nodeStorages, err := node.Storages(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to list storages on node %q: %w", node.Name, err)
+	}
+
 	resolvedStorages := make([]string, len(effectiveDisks))
 
 	for i, d := range effectiveDisks {
-		st, pickErr := p.resolveStorage(ctx, node, d.Storage, d.StorageSelector)
+		st, pickErr := resolveDiskStorage(node.Name, nodeStorages, d.Storage, d.StorageSelector)
 		if pickErr != nil {
 			return fmt.Errorf("failed to resolve storage for disk %d: %w", i, pickErr)
 		}
@@ -475,7 +545,8 @@ func (p *Provisioner) reconcileVMDisks(ctx context.Context, logger *zap.Logger, 
 		}
 
 		// Check if disk size was increased in the MachineSet
-		if currentSizeGB := parseDiskSizeGB(currentSpec); currentSizeGB > 0 && desiredSizeGB > currentSizeGB {
+		desiredBytes := uint64(desiredSizeGB) * 1024 * 1024 * 1024
+		if currentBytes, ok := parseDiskSizeBytes(currentSpec); ok && desiredBytes > currentBytes {
 			resizeTargets = append(resizeTargets, struct {
 				slot string
 				size int
@@ -601,7 +672,14 @@ func stripSizeFromDiskSpec(spec string) string {
 	return strings.Join(kept, ",")
 }
 
-func parseDiskSizeGB(spec string) int {
+func parseDiskSizeBytes(spec string) (uint64, bool) {
+	const (
+		kib = 1024.0
+		mib = 1024.0 * kib
+		gib = 1024.0 * mib
+		tib = 1024.0 * gib
+	)
+
 	for part := range strings.SplitSeq(spec, ",") {
 		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
 		if !ok || k != "size" {
@@ -609,26 +687,34 @@ func parseDiskSizeGB(spec string) int {
 		}
 
 		v = strings.TrimSpace(v)
-		if numStr, isG := strings.CutSuffix(v, "G"); isG {
-			if n, err := strconv.Atoi(numStr); err == nil {
-				return n
-			}
+		if v == "" {
+			continue
 		}
 
-		if numStr, isT := strings.CutSuffix(v, "T"); isT {
-			if n, err := strconv.Atoi(numStr); err == nil {
-				return n * 1024
-			}
+		multiplier := 1.0
+		numStr := v
+
+		switch v[len(v)-1] {
+		case 'T', 't':
+			multiplier = tib
+			numStr = v[:len(v)-1]
+		case 'G', 'g':
+			multiplier = gib
+			numStr = v[:len(v)-1]
+		case 'M', 'm':
+			multiplier = mib
+			numStr = v[:len(v)-1]
+		case 'K', 'k':
+			multiplier = kib
+			numStr = v[:len(v)-1]
 		}
 
-		if numStr, isM := strings.CutSuffix(v, "M"); isM {
-			if n, err := strconv.Atoi(numStr); err == nil && n >= 1024 {
-				return n / 1024
-			}
+		if n, err := strconv.ParseFloat(numStr, 64); err == nil && n > 0 {
+			return uint64(n * multiplier), true
 		}
 	}
 
-	return 0
+	return 0, false
 }
 
 func (p *Provisioner) reconcileVMConfigOptions(
@@ -636,6 +722,7 @@ func (p *Provisioner) reconcileVMConfigOptions(
 	logger *zap.Logger,
 	vm *proxmox.VirtualMachine,
 	data Data,
+	prevData *Data,
 	machineRequestSet string,
 	managedSlots deviceSlotCounts,
 ) error {
@@ -684,8 +771,8 @@ func (p *Provisioner) reconcileVMConfigOptions(
 	vmOptions = append(vmOptions, buildUSBDeviceOptions(data.USBDevices)...)
 	vmOptions = append(vmOptions, buildEnterpriseVMOptions(data)...)
 
-	// Delete any removed NICs, PCI devices, or USB devices
-	if toDelete := buildRemovedDeviceList(vm.VirtualMachineConfig, len(effectiveNICs), len(data.PCIDevices), len(data.USBDevices), managedSlots); toDelete != "" {
+	// Delete any removed NICs, PCI/USB devices, or cleared optional VM config keys.
+	if toDelete := buildRemovedConfigKeys(vm.VirtualMachineConfig, data, prevData, len(effectiveNICs), len(data.PCIDevices), len(data.USBDevices), managedSlots); toDelete != "" {
 		vmOptions = append(vmOptions, proxmox.VirtualMachineOption{
 			Name:  "delete",
 			Value: toDelete,
@@ -730,6 +817,42 @@ func buildPCIDeviceOptions(devices []PCIDevice) []proxmox.VirtualMachineOption {
 	}
 
 	return options
+}
+
+func buildRemovedConfigKeys(cfg *proxmox.VirtualMachineConfig, data Data, prevData *Data, desiredNICs, desiredPCIs, desiredUSBs int, managedSlots deviceSlotCounts) string {
+	if cfg == nil {
+		return ""
+	}
+
+	var removed []string
+
+	if devices := buildRemovedDeviceList(cfg, desiredNICs, desiredPCIs, desiredUSBs, managedSlots); devices != "" {
+		removed = append(removed, strings.Split(devices, ",")...)
+	}
+
+	if data.RNG != nil && !*data.RNG && cfg.Rng0 != "" {
+		removed = append(removed, "rng0")
+	}
+
+	if data.CPUUnits == 0 && cfg.CPUUnits != nil && *cfg.CPUUnits != 0 {
+		removed = append(removed, "cpuunits")
+	}
+
+	if strings.TrimSpace(data.StartupOrder) == "" && prevData != nil && strings.TrimSpace(prevData.StartupOrder) != "" {
+		removed = append(removed, "startup")
+	}
+
+	if strings.TrimSpace(data.WatchdogModel) == "" && prevData != nil && strings.TrimSpace(prevData.WatchdogModel) != "" {
+		removed = append(removed, "watchdog")
+	}
+
+	if data.VGA == "" && cfg.VGA != "" {
+		removed = append(removed, "vga")
+	}
+
+	slices.Sort(removed)
+
+	return strings.Join(removed, ",")
 }
 
 func buildRemovedDeviceList(cfg *proxmox.VirtualMachineConfig, desiredNICs, desiredPCIs, desiredUSBs int, managedSlots deviceSlotCounts) string {

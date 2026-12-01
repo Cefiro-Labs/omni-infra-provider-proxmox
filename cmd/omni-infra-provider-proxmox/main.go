@@ -52,6 +52,7 @@ var rootCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("failed to create logger: %w", err)
 		}
+		defer logger.Sync() //nolint:errcheck
 
 		if cfg.omniAPIEndpoint == "" {
 			return fmt.Errorf("omni-api-endpoint flag is not set")
@@ -59,6 +60,11 @@ var rootCmd = &cobra.Command{
 
 		if cfg.schemaMode != "basic" && cfg.schemaMode != "advanced" {
 			return fmt.Errorf("schema-mode must be basic or advanced")
+		}
+
+		updateStrategy, err := provider.ParseMachineSetUpdateStrategy(cfg.machineSetUpdateStrategy)
+		if err != nil {
+			return err
 		}
 
 		if cfg.schemaRefreshInterval < 0 || cfg.machineSetSyncInterval < 0 || cfg.editorKeepaliveInterval < 0 {
@@ -108,7 +114,7 @@ var rootCmd = &cobra.Command{
 			opts = append(opts, proxmox.WithAPIToken(proxmoxConfig.Proxmox.TokenID, proxmoxConfig.Proxmox.TokenSecret))
 		}
 
-		transport := &http.Transport{}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
 		if proxmoxConfig.Proxmox.InsecureSkipVerify {
 			transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 
@@ -178,9 +184,11 @@ var rootCmd = &cobra.Command{
 		// Periodically reconcile MachineSet / MachineClass updates onto already-provisioned VMs.
 		provider.StartMachineSetUpdater(cmd.Context(), provider.MachineSetUpdaterConfig{
 			Provisioner:   provisioner,
+			State:         omniClient.Omni().State(),
 			Logger:        logger,
 			OmniEndpoint:  cfg.omniAPIEndpoint,
 			ProviderID:    meta.ProviderID,
+			Strategy:      updateStrategy,
 			ClientOptions: clientOptions,
 			Interval:      cfg.machineSetSyncInterval,
 		})
@@ -204,16 +212,17 @@ var rootCmd = &cobra.Command{
 }
 
 var cfg struct {
-	omniAPIEndpoint         string
-	serviceAccountKey       string
-	providerName            string
-	providerDescription     string
-	configFile              string
-	schemaMode              string
-	schemaRefreshInterval   time.Duration
-	editorKeepaliveInterval time.Duration
-	machineSetSyncInterval  time.Duration
-	insecureSkipVerify      bool
+	omniAPIEndpoint          string
+	serviceAccountKey        string
+	providerName             string
+	providerDescription      string
+	configFile               string
+	schemaMode               string
+	machineSetUpdateStrategy string
+	schemaRefreshInterval    time.Duration
+	editorKeepaliveInterval  time.Duration
+	machineSetSyncInterval   time.Duration
+	insecureSkipVerify       bool
 }
 
 func main() {
@@ -240,7 +249,8 @@ func init() {
 	rootCmd.Flags().DurationVar(&cfg.schemaRefreshInterval, "schema-refresh-interval", 0, "deprecated compatibility flag; schema is now published only at startup")
 	rootCmd.Flags().DurationVar(&cfg.editorKeepaliveInterval, "editor-keepalive-interval", 30*time.Second,
 		"provider metadata heartbeat to prevent idle editor connection resets (0 disables; does not refresh the schema)")
-	rootCmd.Flags().DurationVar(&cfg.machineSetSyncInterval, "machineset-sync-interval", 0, "opt-in interval for applying MachineRequest changes to existing VMs (0 disables live updates)")
+	rootCmd.Flags().DurationVar(&cfg.machineSetSyncInterval, "machineset-sync-interval", 30*time.Second, "interval for reconciling MachineSet / MachineRequest changes on existing VMs (0 disables)")
+	rootCmd.Flags().StringVar(&cfg.machineSetUpdateStrategy, "machineset-update-strategy", string(provider.MachineSetUpdateStrategyReplace), "how MachineSet changes update existing VMs: replace (rolling provision-new/deprovision-old) or live (in-place with fallback to replace)")
 
 	rootCmd.Flags().StringVar(&cfg.schemaMode, "schema-mode", "basic", "compatibility setting: basic and advanced both use the same VM form")
 
