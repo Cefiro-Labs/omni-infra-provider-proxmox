@@ -1,5 +1,6 @@
-## Unreleased
+## [Omni Infra Provider Proxmox 5.0.0](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v5.0.0)
 
+- Breaking: see the first item. Classes using `rollout.strategy: in-place` that relied on automatic replacement must add `rollout.in_place_fallback: rolling`.
 - The `in-place` rollout strategy no longer replaces machines when a change cannot be applied to a running VM (for example shrinking a disk): the VMs are left untouched and the rejection is logged once. Set `rollout.in_place_fallback: rolling` (or the `proxmox.omni.siderolabs.io/rollout-in-place-fallback` annotation) to keep the previous replace-on-failure behaviour.
 - Log repeated in-place reconciliation failures once per change instead of on every sync interval.
 - Check the `Sys.Console` privilege on `/` before creating a VM whose class enables HA, so a missing privilege fails the request before any VM exists instead of leaving a running VM retrying HA registration. Document the privilege.
