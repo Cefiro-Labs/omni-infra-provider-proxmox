@@ -32,6 +32,9 @@ type RolloutConfig struct {
 	MaxUnavailable *int `yaml:"max_unavailable,omitempty"`
 	// WaitForReady waits for ClusterMachineStatus.Ready (when readable) before retiring old nodes (default true).
 	WaitForReady *bool `yaml:"wait_for_ready,omitempty"`
+	// InPlaceFallback selects what the in-place strategy does with a change that cannot be applied
+	// to a running VM: "none" (default) leaves the VM untouched and reports it; "rolling" replaces it.
+	InPlaceFallback string `yaml:"in_place_fallback,omitempty"`
 }
 
 // VMFirewallOptions configures VM-level Proxmox firewall policy (/nodes/{node}/qemu/{vmid}/firewall/options).

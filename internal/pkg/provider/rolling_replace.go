@@ -73,8 +73,9 @@ const (
 	// MachineSetUpdateStrategyRecreate tears down outdated machines first (up to max_unavailable,
 	// or all outdated at once when max_unavailable=0) and lets Omni provision replacements.
 	MachineSetUpdateStrategyRecreate MachineSetUpdateStrategy = "recreate"
-	// MachineSetUpdateStrategyInPlace attempts an in-place Proxmox VM update first and falls
-	// back to rolling replacement when the change requires reprovisioning.
+	// MachineSetUpdateStrategyInPlace applies changes to running VMs. A change that requires
+	// reprovisioning is rejected and the VM is left untouched, unless rollout.in_place_fallback
+	// is "rolling", in which case the machine is replaced with a rolling replacement.
 	MachineSetUpdateStrategyInPlace MachineSetUpdateStrategy = "in-place"
 	// MachineSetUpdateStrategyLive is a backward-compatible alias for MachineSetUpdateStrategyInPlace.
 	MachineSetUpdateStrategyLive MachineSetUpdateStrategy = "live"
@@ -85,10 +86,11 @@ const (
 	rollingReplaceTargetSizeAnnotation = "proxmox.omni.siderolabs.io/rolling-replace-target-size"
 
 	// MachineSet / MachineRequestSet annotation overrides for node rollout behavior.
-	rolloutStrategyAnnotation       = "proxmox.omni.siderolabs.io/rollout-strategy"
-	rolloutMaxSurgeAnnotation       = "proxmox.omni.siderolabs.io/rollout-max-surge"
-	rolloutMaxUnavailableAnnotation = "proxmox.omni.siderolabs.io/rollout-max-unavailable"
-	rolloutWaitForReadyAnnotation   = "proxmox.omni.siderolabs.io/rollout-wait-for-ready"
+	rolloutStrategyAnnotation        = "proxmox.omni.siderolabs.io/rollout-strategy"
+	rolloutMaxSurgeAnnotation        = "proxmox.omni.siderolabs.io/rollout-max-surge"
+	rolloutMaxUnavailableAnnotation  = "proxmox.omni.siderolabs.io/rollout-max-unavailable"
+	rolloutInPlaceFallbackAnnotation = "proxmox.omni.siderolabs.io/rollout-in-place-fallback"
+	rolloutWaitForReadyAnnotation    = "proxmox.omni.siderolabs.io/rollout-wait-for-ready"
 )
 
 // ParseMachineSetUpdateStrategy validates and canonicalizes a rollout strategy value.
@@ -126,6 +128,10 @@ func (r *RolloutConfig) Validate() error {
 		return fmt.Errorf("rollout.max_unavailable must be nonnegative")
 	}
 
+	if _, err := parseInPlaceFallback(r.InPlaceFallback); err != nil {
+		return fmt.Errorf("rollout.in_place_fallback: %w", err)
+	}
+
 	if strategy == MachineSetUpdateStrategyRolling &&
 		r.MaxSurge != nil && *r.MaxSurge == 0 &&
 		(r.MaxUnavailable == nil || *r.MaxUnavailable == 0) {
@@ -135,11 +141,25 @@ func (r *RolloutConfig) Validate() error {
 	return nil
 }
 
+// parseInPlaceFallback reports whether the in-place strategy may fall back to a rolling
+// replacement for changes that cannot be applied to a running VM.
+func parseInPlaceFallback(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "none":
+		return false, nil
+	case "rolling":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%q must be none or rolling", raw)
+	}
+}
+
 type effectiveRolloutPolicy struct {
-	strategy       MachineSetUpdateStrategy
-	maxSurge       int
-	maxUnavailable int
-	waitForReady   bool
+	strategy        MachineSetUpdateStrategy
+	maxSurge        int
+	maxUnavailable  int
+	waitForReady    bool
+	inPlaceFallback bool
 }
 
 func resolveRolloutPolicy(
@@ -199,6 +219,12 @@ func resolveRolloutPolicy(
 
 			if rc.WaitForReady != nil {
 				policy.waitForReady = *rc.WaitForReady
+			}
+
+			if fallback, parseErr := parseInPlaceFallback(rc.InPlaceFallback); parseErr == nil {
+				policy.inPlaceFallback = fallback
+			} else {
+				logger.Warn("ignoring invalid rollout.in_place_fallback in ProviderData", zap.String("value", rc.InPlaceFallback), zap.Error(parseErr))
 			}
 		}
 	}
@@ -290,6 +316,14 @@ func applyRolloutAnnotations(
 			policy.waitForReady = b
 		} else {
 			logger.Warn("ignoring invalid rollout wait-for-ready annotation", zap.String("annotation", rolloutWaitForReadyAnnotation), zap.String("value", raw))
+		}
+	}
+
+	if raw, ok := md.Annotations().Get(rolloutInPlaceFallbackAnnotation); ok && strings.TrimSpace(raw) != "" {
+		if fallback, err := parseInPlaceFallback(raw); err == nil {
+			policy.inPlaceFallback = fallback
+		} else {
+			logger.Warn("ignoring invalid rollout in-place-fallback annotation", zap.String("annotation", rolloutInPlaceFallbackAnnotation), zap.String("value", raw))
 		}
 	}
 }
@@ -532,6 +566,17 @@ func reconcileMachineRequestSet(
 		}
 
 		if !needsReplace {
+			return
+		}
+
+		// A change that cannot be applied in place never replaces machines unless the user
+		// opted into it: choosing in-place usually means the nodes must not be recreated.
+		if !policy.inPlaceFallback {
+			logOncePerChange(logger, "in-place:"+setID, hashProviderData(sampleDesired),
+				"in-place rollout rejected a change that requires reprovisioning; existing VMs were left unchanged "+
+					"(revert the change, or set rollout.in_place_fallback: rolling to replace the machines)",
+				zap.String("machineRequestSet", setID))
+
 			return
 		}
 

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cosi-project/runtime/pkg/resource"
@@ -185,7 +186,9 @@ func reconcileSingleProvisionedRequest(
 	}
 
 	if reconcileErr := prov.ReconcileExistingMachine(ctx, logger, machine, desiredReq); reconcileErr != nil {
-		logger.Warn("failed to reconcile MachineSet update on existing VM",
+		// The sync loop retries every interval; report each distinct failure once at warn level.
+		logOncePerChange(logger, "reconcile:"+reqID, desiredHash+"\x00"+reconcileErr.Error(),
+			"failed to reconcile MachineSet update on existing VM",
 			zap.String("requestID", reqID),
 			zap.Int32("vmid", machine.TypedSpec().Value.Vmid),
 			zap.Error(reconcileErr),
@@ -1024,4 +1027,21 @@ func existingVMDesiredTags(vm *proxmox.VirtualMachine, userTags []string, set st
 	value, _ := buildTagsOption(tags, set)
 
 	return value
+}
+
+// reportedChanges remembers the last fingerprint logged at warn level per key, so that
+// periodic reconciliation does not repeat the same warning every sync interval.
+var reportedChanges sync.Map
+
+// logOncePerChange logs msg at warn level the first time fingerprint is seen for key and at
+// debug level while it stays the same.
+func logOncePerChange(logger *zap.Logger, key, fingerprint, msg string, fields ...zap.Field) {
+	if prev, ok := reportedChanges.Load(key); ok && prev == fingerprint {
+		logger.Debug(msg, fields...)
+
+		return
+	}
+
+	reportedChanges.Store(key, fingerprint)
+	logger.Warn(msg, fields...)
 }

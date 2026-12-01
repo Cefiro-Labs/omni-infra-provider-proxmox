@@ -214,21 +214,39 @@ func TestRollingReplacementProvisionsNewThenDeprovisionsOld(t *testing.T) {
 	require.False(t, hasAnn)
 }
 
-func TestLiveStrategyFallsBackToRollingReplacementOnCreationOnlyChange(t *testing.T) {
+func TestInPlaceStrategyRejectsCreationOnlyChangeByDefault(t *testing.T) {
 	t.Parallel()
+
+	require.Equal(t, uint32(1), runInPlaceCreationOnlyChange(t, ""),
+		"in-place strategy must leave VMs untouched when a change requires reprovisioning")
+	require.Equal(t, uint32(1), runInPlaceCreationOnlyChange(t, "rollout:\n  in_place_fallback: none\n"))
+}
+
+func TestInPlaceStrategyFallsBackToRollingReplacementWhenEnabled(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, uint32(2), runInPlaceCreationOnlyChange(t, "rollout:\n  in_place_fallback: rolling\n"),
+		"in-place strategy with in_place_fallback: rolling must surge a replacement")
+}
+
+// runInPlaceCreationOnlyChange changes a creation-only field (firmware) under the in-place
+// strategy and returns the MachineSet count after one sync tick (2 means a replacement surged).
+func runInPlaceCreationOnlyChange(t *testing.T, rollout string) uint32 {
+	t.Helper()
 
 	ctx := context.Background()
 	st := state.WrapCore(inmem.NewState())
 
 	const (
-		setID       = "cluster-cp"
+		setID       = "cluster-workers"
 		oldProvider = "bios: seabios\ncores: 2\n"
-		newProvider = "bios: ovmf\ncores: 2\n"
 	)
+
+	newProvider := "bios: ovmf\ncores: 2\n" + rollout
 
 	ms := omni.NewMachineSet(setID)
 	ms.TypedSpec().Value.MachineClass = &specs.MachineSetSpec_MachineAllocation{
-		Name:         "proxmox-cp",
+		Name:         "proxmox-workers",
 		MachineCount: 1,
 	}
 	require.NoError(t, st.Create(ctx, ms))
@@ -246,8 +264,18 @@ func TestLiveStrategyFallsBackToRollingReplacementOnCreationOnlyChange(t *testin
 
 	msCur, err := safe.StateGetByID[*omni.MachineSet](ctx, st, setID)
 	require.NoError(t, err)
-	require.Equal(t, uint32(2), msCur.TypedSpec().Value.MachineClass.MachineCount,
-		"live strategy must fall back to rolling replacement when creation-only fields change")
+
+	return msCur.TypedSpec().Value.MachineClass.MachineCount
+}
+
+func TestRolloutInPlaceFallbackValidation(t *testing.T) {
+	t.Parallel()
+
+	for _, v := range []string{"", "none", "rolling", "Rolling"} {
+		require.NoError(t, (&RolloutConfig{Strategy: "in-place", InPlaceFallback: v}).Validate(), v)
+	}
+
+	require.Error(t, (&RolloutConfig{Strategy: "in-place", InPlaceFallback: "recreate"}).Validate())
 }
 
 func TestParseMachineSetUpdateStrategy(t *testing.T) {

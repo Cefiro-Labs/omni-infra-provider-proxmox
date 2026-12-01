@@ -542,7 +542,7 @@
       "type": "boolean",
       "title": "Ballooning Device",
       "default": true,
-      "description": "Enable memory ballooning (disable for GPU passthrough or hugepages)."
+      "description": "Enable memory ballooning (disable for GPU passthrough or hugepages). The editor shows this box unchecked until it is changed, even though the default is on. To turn it off, tick it and untick it so the class saves false."
     },
     "numa": {
       "type": "boolean",
@@ -671,7 +671,7 @@
       "type": "boolean",
       "title": "Start at Boot",
       "default": true,
-      "description": "Automatically start the VM when the Proxmox host boots."
+      "description": "Automatically start the VM when the Proxmox host boots. The editor shows this box unchecked until it is changed, even though the default is on. To turn it off, tick it and untick it so the class saves false."
     },
     "protection": {
       "type": "boolean",
@@ -977,7 +977,7 @@
       "type": "boolean",
       "title": "VirtIO RNG (/dev/urandom)",
       "default": true,
-      "description": "Attach VirtIO hardware RNG for fast cryptographic entropy."
+      "description": "Attach VirtIO hardware RNG for fast cryptographic entropy. The editor shows this box unchecked until it is changed, even though the default is on. To turn it off, tick it and untick it so the class saves false."
     },
     "watchdog_model": {
       "type": "string",
@@ -1096,7 +1096,8 @@
             {
               "minimum": 0
             }
-          ]
+          ],
+          "description": "Maximum restart attempts on the same node (Proxmox default 1). The Omni editor drops 0 from number fields, so 0 must be set in YAML."
         },
         "max_relocate": {
           "type": [
@@ -1109,7 +1110,8 @@
             {
               "minimum": 0
             }
-          ]
+          ],
+          "description": "Maximum relocation attempts (Proxmox default 1). The Omni editor drops 0 from number fields, so 0 must be set in YAML."
         },
         "failback": {
           "type": "boolean",
@@ -1235,7 +1237,7 @@
           "type": "string",
           "title": "Rollout Strategy",
           "default": "rolling",
-          "description": "rolling: create new nodes before removing old ones; recreate: remove old nodes first, then create new ones; in-place: attempt live VM updates first and fall back to rolling; on-delete: only apply to newly created nodes.",
+          "description": "rolling: create new nodes before removing old ones; recreate: remove old nodes first, then create new ones; in-place: apply changes to the running VMs (CPU/memory may need a reboot); a change that requires reprovisioning is rejected and the VMs are left untouched unless In-Place Fallback is rolling; on-delete: only apply to newly created nodes.",
           "oneOf": [
             {
               "const": "",
@@ -1290,6 +1292,26 @@
           "title": "Wait For Cluster Ready",
           "default": true,
           "description": "Wait for newly provisioned nodes to report Ready in Omni before tearing down outdated nodes."
+        },
+        "in_place_fallback": {
+          "type": "string",
+          "title": "In-Place Fallback",
+          "default": "none",
+          "description": "Only for the in-place strategy. none: reject changes that cannot be applied to a running VM (for example shrinking a disk) and keep the VMs; rolling: replace those machines with a rolling replacement, deleting the old VMs and their disks.",
+          "oneOf": [
+            {
+              "const": "",
+              "title": " "
+            },
+            {
+              "const": "none",
+              "title": "none"
+            },
+            {
+              "const": "rolling",
+              "title": "rolling"
+            }
+          ]
         }
       }
     }

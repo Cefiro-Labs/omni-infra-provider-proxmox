@@ -16,6 +16,7 @@ import (
 	"github.com/luthermonson/go-proxmox"
 	"github.com/siderolabs/omni/client/pkg/infra/provision"
 	"go.uber.org/zap"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
@@ -937,6 +938,48 @@ func applyDiskVolumeConfigPatches(ctx context.Context, _ *zap.Logger, pctx provi
 	}
 
 	return nil
+}
+
+// applyGlobalDNSConfigPatch turns the global dns_servers / dns_search_domains into a Talos
+// machine config patch. The NoCloud network-config only feeds Talos' platform layer, which
+// DHCP-provided resolvers override, so without the patch the settings are silently ignored
+// on DHCP interfaces. Machine configuration has the highest priority in Talos.
+func applyGlobalDNSConfigPatch(ctx context.Context, pctx provision.Context[*resources.Machine], data Data) error {
+	patchName, patchYAML, ok := globalDNSConfigPatch(pctx.GetRequestID(), data)
+	if !ok {
+		return nil
+	}
+
+	if err := pctx.CreateConfigPatch(ctx, patchName, patchYAML); err != nil {
+		return fmt.Errorf("failed to create DNS config patch: %w", err)
+	}
+
+	return nil
+}
+
+func globalDNSConfigPatch(requestID string, data Data) (string, []byte, bool) {
+	servers := nonBlankSelections(data.DNSServers)
+	search := nonBlankSelections(data.DNSSearchDomains)
+
+	if len(servers) == 0 && len(search) == 0 {
+		return "", nil, false
+	}
+
+	network := map[string]any{}
+	if len(servers) > 0 {
+		network["nameservers"] = servers
+	}
+
+	if len(search) > 0 {
+		network["searchDomains"] = search
+	}
+
+	patchYAML, err := yaml.Marshal(map[string]any{"machine": map[string]any{"network": network}})
+	if err != nil {
+		return "", nil, false
+	}
+
+	return fmt.Sprintf("900-proxmox-dns-%s", requestID), patchYAML, true
 }
 
 func diskVolumeConfigPatch(requestID string, disk Disk) (string, []byte) {
