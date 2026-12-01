@@ -26,6 +26,22 @@ For password authentication, replace `tokenID` and `tokenSecret` with `username`
 Configure exactly one authentication method.
 Certificate verification is enabled by default; `insecureSkipVerify: true` explicitly disables it for Proxmox.
 
+Any connection setting the config file leaves empty is read from an environment variable, so secrets can stay out of the file.
+A value set in the file takes precedence over the environment.
+When the file already configures one authentication method, only that method is completed from the environment.
+When the environment provides everything, `--config-file` can be omitted.
+`nodeGroups`, `minVMID` and `maxVMID` are only read from the file.
+
+| Config field         | Environment variable           |
+| -------------------- | ------------------------------ |
+| `url`                | `PROXMOX_URL`                  |
+| `username`           | `PROXMOX_USERNAME`             |
+| `password`           | `PROXMOX_PASSWORD`             |
+| `realm`              | `PROXMOX_REALM`                |
+| `tokenID`            | `PROXMOX_TOKEN_ID`             |
+| `tokenSecret`        | `PROXMOX_TOKEN_SECRET`         |
+| `insecureSkipVerify` | `PROXMOX_INSECURE_SKIP_VERIFY` |
+
 Set `OMNI_ENDPOINT` and `OMNI_SERVICE_ACCOUNT_KEY` in your environment.
 Despite its historical name, `OMNI_SERVICE_ACCOUNT_KEY` must contain an **infrastructure provider key**.
 
@@ -155,7 +171,7 @@ See [EDITOR_FIXES.md](EDITOR_FIXES.md) for the issue-by-issue scope and verifica
 | `--machineset-update-strategy` | `rolling` | Default rollout strategy: `rolling`, `recreate`, `in-place` or `on-delete` |
 | `--omni-rollout-service-account-key` | `OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY` | Omni service account key with the **Operator** role, required for rollouts (see below) |
 | `--id` | `proxmox` | Infrastructure provider ID |
-| `--config-file` | required | Proxmox connection settings |
+| `--config-file` | optional | Proxmox connection settings; empty settings are read from `PROXMOX_*` env vars |
 
 ### Rolling out Machine Class / MachineSet changes
 

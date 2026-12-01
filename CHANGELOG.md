@@ -1,3 +1,8 @@
+## [Omni Infra Provider Proxmox 5.1.0](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v5.1.0)
+
+- Read Proxmox connection settings the config file leaves empty from `PROXMOX_URL`, `PROXMOX_USERNAME`, `PROXMOX_PASSWORD`, `PROXMOX_REALM`, `PROXMOX_TOKEN_ID`, `PROXMOX_TOKEN_SECRET` and `PROXMOX_INSECURE_SKIP_VERIFY`; `--config-file` is optional when the environment provides everything (ported from upstream v0.4.0+).
+- Bump the Omni client to v1.14.1, Talos machinery to v1.15.0-beta.1 and Go to 1.27.4, matching upstream.
+
 ## [Omni Infra Provider Proxmox 5.0.0](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v5.0.0)
 
 - Breaking: Classes using `rollout.strategy: in-place` that relied on automatic replacement must add `rollout.in_place_fallback: rolling`.
