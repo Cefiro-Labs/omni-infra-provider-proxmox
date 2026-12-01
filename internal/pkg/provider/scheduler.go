@@ -80,7 +80,13 @@ func (s *scheduler) pick(nodes []nodeStatus, set, requestID string, memory uint6
 	}
 
 	for id, r := range s.reservations {
-		if id == requestID || r.set != set {
+		if id == requestID {
+			continue
+		}
+
+		// Spread and round-robin count same-set peers; binpack and fewer-vms
+		// track node-wide memory and VM capacity across all concurrent sets.
+		if (strategy == strategySpread || strategy == strategyRoundRobin) && r.set != set {
 			continue
 		}
 
@@ -167,10 +173,18 @@ func pickBinpack(nodes []nodeStatus, memory uint64) nodeStatus {
 		}
 
 		if aFits {
-			return cmp.Compare(a.FreeMem, b.FreeMem)
+			if c := cmp.Compare(a.FreeMem, b.FreeMem); c != 0 {
+				return c
+			}
+
+			return cmp.Compare(a.Name, b.Name)
 		}
 
-		return -cmp.Compare(a.FreeMem, b.FreeMem)
+		if c := -cmp.Compare(a.FreeMem, b.FreeMem); c != 0 {
+			return c
+		}
+
+		return cmp.Compare(a.Name, b.Name)
 	})
 
 	return nodes[0]

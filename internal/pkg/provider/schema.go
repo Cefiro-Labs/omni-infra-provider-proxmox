@@ -235,7 +235,7 @@ func DiscoverClusterOptions(ctx context.Context, px *proxmox.Client, logger *zap
 	cluster := new(proxmox.Cluster).New(px)
 
 	acc.discoverFromClusterResources(ctx, cluster)
-	acc.discoverClusterStoragesAndPools(ctx, px, logger)
+	acc.discoverClusterPools(ctx, px, logger)
 	acc.discoverFromNodes(ctx, px, logger)
 	acc.discoverClusterMappingsAndModels(ctx, cluster, logger)
 
@@ -367,15 +367,7 @@ func (a *discoveryAccumulator) recordClusterResource(res *proxmox.ClusterResourc
 	}
 }
 
-func (a *discoveryAccumulator) discoverClusterStoragesAndPools(ctx context.Context, px *proxmox.Client, logger *zap.Logger) {
-	if storages, err := px.ClusterStorages(ctx); err != nil {
-		logger.Debug("failed to list cluster storages for schema discovery", zap.Error(err))
-	} else {
-		for _, st := range storages {
-			a.recordClusterStorage(st)
-		}
-	}
-
+func (a *discoveryAccumulator) discoverClusterPools(ctx context.Context, px *proxmox.Client, logger *zap.Logger) {
 	if pools, err := px.Pools(ctx); err != nil {
 		logger.Debug("failed to list proxmox pools for schema discovery", zap.Error(err))
 	} else {
@@ -383,24 +375,6 @@ func (a *discoveryAccumulator) discoverClusterStoragesAndPools(ctx context.Conte
 			if pool != nil && pool.PoolID != "" {
 				a.poolSet[pool.PoolID] = struct{}{}
 			}
-		}
-	}
-}
-
-func (a *discoveryAccumulator) recordClusterStorage(st *proxmox.ClusterStorage) {
-	if st == nil || st.Storage == "" {
-		return
-	}
-
-	classifyStorageContent(st.Storage, st.Content, a.diskStorageSet, a.isoStorageSet)
-
-	if st.Nodes == "" {
-		return
-	}
-
-	for n := range strings.SplitSeq(st.Nodes, ",") {
-		if nt := a.ensureNode(strings.TrimSpace(n)); nt != nil {
-			classifyStorageContent(st.Storage, st.Content, nt.diskStorages, nt.isoStorages)
 		}
 	}
 }

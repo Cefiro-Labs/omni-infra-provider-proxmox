@@ -378,6 +378,10 @@ func buildSingleCloudInitBond(name string, b NetBond, data Data) (cloudInitBondV
 		}
 	}
 
+	if len(normIfaces) == 0 {
+		return cloudInitBondV2{}, fmt.Errorf("bond %q must specify at least one member interface (e.g. eth0, eth1)", name)
+	}
+
 	validAddrs, err := validateCIDRAddresses(name, b.Addresses)
 	if err != nil {
 		return cloudInitBondV2{}, err

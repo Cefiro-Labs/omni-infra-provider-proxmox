@@ -504,11 +504,19 @@ func (m *Manager) setMembers(ctx context.Context, set, self string) ([]string, e
 
 		node, err := m.px.Node(ctx, ns.Node)
 		if err != nil {
+			if isNodeUnreachable(err) {
+				continue
+			}
+
 			return nil, fmt.Errorf("failed to get node %q: %w", ns.Node, err)
 		}
 
 		vms, err := node.VirtualMachines(ctx)
 		if err != nil {
+			if isNodeUnreachable(err) {
+				continue
+			}
+
 			return nil, fmt.Errorf("failed to list vms on %q: %w", ns.Node, err)
 		}
 

@@ -6,6 +6,7 @@ package provider
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -15,6 +16,10 @@ import (
 	"github.com/luthermonson/go-proxmox"
 	"go.yaml.in/yaml/v4"
 )
+
+// errRequiresReprovisioning signals that a ProviderData change cannot be applied
+// in-place to a running VM and requires replacing the machine.
+var errRequiresReprovisioning = errors.New("requires reprovisioning")
 
 // Reject changes which cannot be applied to a running Talos guest instead of
 // recording a successful hash after silently ignoring them.
@@ -28,18 +33,18 @@ func validateLiveUpdate(previous string, desired Data) (deviceSlotCounts, error)
 
 	if old.HA != nil && desired.HA != nil {
 		if old.HA.ResourceAffinity != desired.HA.ResourceAffinity || !slices.Equal(old.HA.Rules, desired.HA.Rules) {
-			return nil, fmt.Errorf("changing HA rule memberships or resource affinity requires reprovisioning")
+			return nil, fmt.Errorf("changing HA rule memberships or resource affinity %w", errRequiresReprovisioning)
 		}
 
 		if len(old.HA.NodeAffinityNodes) > 0 && len(desired.HA.NodeAffinityNodes) == 0 {
-			return nil, fmt.Errorf("removing HA node affinity requires reprovisioning")
+			return nil, fmt.Errorf("removing HA node affinity %w", errRequiresReprovisioning)
 		}
 	}
 
 	before, after := creationOnlyFields(old), creationOnlyFields(desired)
 	for _, field := range slices.Sorted(maps.Keys(before)) {
 		if !reflect.DeepEqual(before[field], after[field]) {
-			return nil, fmt.Errorf("changing %s on an existing VM requires reprovisioning", field)
+			return nil, fmt.Errorf("changing %s on an existing VM %w", field, errRequiresReprovisioning)
 		}
 	}
 
@@ -60,11 +65,11 @@ func validateLiveUpdate(previous string, desired Data) (deviceSlotCounts, error)
 		}
 
 		if disk.Storage != previousDisk.Storage || (disk.Storage == "" && strings.TrimSpace(disk.StorageSelector) != strings.TrimSpace(previousDisk.StorageSelector)) {
-			return nil, fmt.Errorf("changing disk %s storage or its selector on an existing VM requires reprovisioning", slot)
+			return nil, fmt.Errorf("changing disk %s storage or its selector on an existing VM %w", slot, errRequiresReprovisioning)
 		}
 
 		if size, previousSize := disk.EffectiveSize(), previousDisk.EffectiveSize(); size < previousSize {
-			return nil, fmt.Errorf("cannot shrink disk %s on an existing VM from %d to %d GiB", slot, previousSize, size)
+			return nil, fmt.Errorf("cannot shrink disk %s on an existing VM from %d to %d GiB (%w)", slot, previousSize, size, errRequiresReprovisioning)
 		}
 	}
 
@@ -146,9 +151,14 @@ func creationOnlyFields(d Data) map[string]any {
 		}
 	}
 
+	extensions := slices.Clone(d.EffectiveExtensions())
+	slices.Sort(extensions)
+
+	balloonEnabled := d.Balloon == nil || *d.Balloon
+
 	return map[string]any{
-		"firmware":           []any{cmp.Or(d.Bios, "seabios"), d.SecureBoot, d.TPM, cmp.Or(d.MachineType, "pc"), d.SCSIHW, d.SerialConsole, d.Hugepages, d.Balloon, d.NUMA},
-		"installation media": []any{d.ProvisioningMode, d.IsTemplateClone(), d.TemplateVMID, d.Architecture, d.EffectiveExtensions(), d.ExtraKernelArgs},
+		"firmware":           []any{cmp.Or(d.Bios, "seabios"), d.SecureBoot, d.TPM, cmp.Or(d.MachineType, "pc"), cmp.Or(d.SCSIHW, "virtio-scsi-single"), d.SerialConsole, d.Hugepages, balloonEnabled, d.NUMA},
+		"installation media": []any{d.ProvisioningMode, d.IsTemplateClone(), d.TemplateVMID, d.Architecture, extensions, d.ExtraKernelArgs},
 		"guest networking":   []any{guestNICs, d.Bonds, d.DNSServers, d.DNSSearchDomains},
 		"Talos volumes":      volumes,
 	}
