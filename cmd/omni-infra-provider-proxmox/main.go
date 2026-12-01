@@ -24,7 +24,6 @@ import (
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
-	"go.yaml.in/yaml/v4"
 
 	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/config"
 	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider"
@@ -72,22 +71,8 @@ var rootCmd = &cobra.Command{
 			return fmt.Errorf("refresh intervals cannot be negative; use 0 to disable")
 		}
 
-		var proxmoxConfig config.Config
-
-		configFile, err := os.Open(cfg.configFile)
+		proxmoxConfig, err := config.Load(cfg.configFile)
 		if err != nil {
-			return fmt.Errorf("failed to read Proxmox config file %q: %w", cfg.configFile, err)
-		}
-		defer configFile.Close() //nolint:errcheck
-
-		decoder := yaml.NewDecoder(configFile)
-		decoder.KnownFields(true)
-
-		if err = decoder.Decode(&proxmoxConfig); err != nil {
-			return fmt.Errorf("failed to read Proxmox config file %q: %w", cfg.configFile, err)
-		}
-
-		if err = proxmoxConfig.Validate(); err != nil {
 			return err
 		}
 
@@ -282,5 +267,6 @@ func init() {
 	rootCmd.Flags().StringVar(&cfg.schemaMode, "schema-mode", "basic", "compatibility setting: basic and advanced both use the same VM form")
 
 	// Read everything into this config file
-	rootCmd.Flags().StringVar(&cfg.configFile, "config-file", "", "Proxmox provider config")
+	rootCmd.Flags().StringVar(&cfg.configFile, "config-file", "",
+		"Proxmox provider config; connection settings it leaves empty are read from the PROXMOX_* env vars, so it is optional when those are set.")
 }
