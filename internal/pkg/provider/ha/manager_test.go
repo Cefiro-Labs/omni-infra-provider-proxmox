@@ -479,3 +479,19 @@ func TestTeardownToleratesAlreadyDeregistered(t *testing.T) {
 
 	require.NoError(t, newManager(t, mux).Teardown(context.Background(), "vm:120"))
 }
+
+func TestHasPrivilege(t *testing.T) {
+	t.Parallel()
+
+	perms := proxmox.Permissions{
+		"/":        {"Sys.Audit": proxmox.IntOrBool(true), "Sys.Console": proxmox.IntOrBool(false)},
+		"/vms/100": {"Sys.Console": proxmox.IntOrBool(true)},
+	}
+
+	require.False(t, ha.HasPrivilege(perms, "/", ha.RequiredPrivilege), "explicit 0 must not count")
+	require.True(t, ha.HasPrivilege(perms, "/", "Sys.Audit"))
+	require.False(t, ha.HasPrivilege(perms, "/storage", "Sys.Audit"))
+
+	perms["/"]["Sys.Console"] = proxmox.IntOrBool(true)
+	require.True(t, ha.HasPrivilege(perms, "/", ha.RequiredPrivilege))
+}

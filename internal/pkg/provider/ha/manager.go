@@ -147,6 +147,44 @@ func NewManager(px *proxmox.Client) *Manager {
 	return &Manager{px: px, cluster: new(proxmox.Cluster).New(px)}
 }
 
+// ErrMissingHAPrivileges reports that the Proxmox credentials cannot create HA resources.
+var ErrMissingHAPrivileges = errors.New("ha: missing Proxmox privileges")
+
+// RequiredPrivilege is the privilege Proxmox checks on "/" for POST /cluster/ha/resources.
+const RequiredPrivilege = "Sys.Console"
+
+// CheckPermissions verifies, before any VM is created, that the provider's Proxmox
+// user or token holds the privilege Proxmox requires to register HA resources.
+// Without it registration fails only after the VM is running, leaving a half
+// provisioned machine. A failure to read the permissions (old PVE, restricted
+// endpoint) is not treated as missing privileges.
+func (m *Manager) CheckPermissions(ctx context.Context) error {
+	perms, err := m.px.Permissions(ctx, &proxmox.PermissionsOptions{Path: "/"})
+	if err != nil {
+		return nil //nolint:nilerr
+	}
+
+	if HasPrivilege(perms, "/", RequiredPrivilege) {
+		return nil
+	}
+
+	return fmt.Errorf("%w: registering HA resources needs %s on / for the provider's Proxmox user "+
+		"(and its token when privilege separation is enabled); add it to the provider's role and grant "+
+		"that role on /, or set ha.state to none. No VM was created", ErrMissingHAPrivileges, RequiredPrivilege)
+}
+
+// HasPrivilege reports whether perms grants priv on path.
+func HasPrivilege(perms proxmox.Permissions, path, priv string) bool {
+	entry, ok := perms[path]
+	if !ok {
+		return false
+	}
+
+	v, ok := entry[priv]
+
+	return ok && bool(v)
+}
+
 // Register adds the VM (sid "vm:<id>") as an HA resource, adopting one that
 // already exists (a retry, or admin pre-created it).
 func (m *Manager) Register(ctx context.Context, sid string, cfg Config) error {

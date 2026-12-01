@@ -162,6 +162,12 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 				return err
 			}
 
+			if data.HA != nil && p.ha != nil {
+				if err := p.ha.CheckPermissions(ctx); err != nil {
+					return err
+				}
+			}
+
 			if err := config.ValidateVMIDRange(cmp.Or(data.MinVMID, p.defaultMinVMID), cmp.Or(data.MaxVMID, p.defaultMaxVMID)); err != nil {
 				return err
 			}
@@ -723,7 +729,11 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 
 			data.ApplyWorkloadProfile()
 
-			return applyDiskVolumeConfigPatches(ctx, logger, pctx, data.EffectiveDisks())
+			if err := applyDiskVolumeConfigPatches(ctx, logger, pctx, data.EffectiveDisks()); err != nil {
+				return err
+			}
+
+			return applyGlobalDNSConfigPatch(ctx, pctx, data)
 		}),
 		provision.NewStep("allocateIPs", p.allocateMachineIPs),
 		provision.NewStep("startVM", func(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine]) error {

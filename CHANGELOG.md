@@ -1,3 +1,11 @@
+## Unreleased
+
+- The `in-place` rollout strategy no longer replaces machines when a change cannot be applied to a running VM (for example shrinking a disk): the VMs are left untouched and the rejection is logged once. Set `rollout.in_place_fallback: rolling` (or the `proxmox.omni.siderolabs.io/rollout-in-place-fallback` annotation) to keep the previous replace-on-failure behaviour.
+- Log repeated in-place reconciliation failures once per change instead of on every sync interval.
+- Check the `Sys.Console` privilege on `/` before creating a VM whose class enables HA, so a missing privilege fails the request before any VM exists instead of leaving a running VM retrying HA registration. Document the privilege.
+- Apply global `dns_servers` / `dns_search_domains` as a Talos machine config patch as well, so they take effect on DHCP interfaces where Talos previously preferred the DHCP resolvers.
+- Explain in the form help that Start at Boot, Ballooning Device and VirtIO RNG show unchecked while defaulting to on, and that `0` for HA restart/relocate limits must be set in YAML.
+
 ## [Omni Infra Provider Proxmox 4.1.11](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v4.1.11)
 
 - Verify the VM identity before starting, updating or destroying it. Check that creation has finished and the VMID is free before completing teardown of an absent VM.

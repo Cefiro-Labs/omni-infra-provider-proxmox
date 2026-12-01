@@ -107,6 +107,8 @@ When Omni tears down a MachineRequest, the provider stops its VM, removes protec
 
 The private `user-data-<vmid>.iso` needs the separate `Datastore.Allocate` privilege on its ISO storage (for example `/storage/local`), as specified by the [storage content API](https://github.com/proxmox/pve-storage/blob/master/src/PVE/API2/Storage/Content.pm). `Datastore.AllocateSpace` and `Datastore.AllocateTemplate` alone are insufficient. With privilege separation enabled, both the user and token must have the required privilege.
 
+Versions before 4.1.9 could leave `user-data-<vmid>.iso` files behind after deleting a VM. They are safe to delete from the ISO storage once no VM with that VMID exists.
+
 ISO cleanup is bounded to 30 seconds and cannot prevent VM/disk deletion. If it fails, the warning names the remaining volume, endpoint and permission. Only the attached private NoCloud ISO is targeted; shared Talos installation images and other VMs' images are preserved. Older versions called the library's VM deletion helper, which tried deleting this ISO first and aborted before deleting the VM on a permission error.
 
 Upgrade and restart the provider to resume requests already marked for destruction. Existing authorization errors for VM deletion or stopping still need the corresponding Proxmox permissions; the provider does not change ACLs.
@@ -121,6 +123,8 @@ Workload profiles, network bonds, CEL storage expressions, complete-device overr
 Storage is the only storage selector in the form. Choosing it takes precedence over a previously saved CEL rule; leaving it empty preserves that rule when one exists.
 The current Omni renderer cannot collapse provider-defined sections.
 Blank placement fields mean `auto`; omitted or zero CPU/RAM values use 2 cores and 4096 MiB. Saved nonzero values are displayed directly.
+Because defaults are not applied on open, Start at Boot, Ballooning Device and VirtIO RNG look unchecked in a new form although they default to on. Leaving them untouched keeps them on; to turn one off, tick and untick it so the class saves `false`.
+The editor also drops `0` from number fields, so `ha.max_restart: 0` and `ha.max_relocate: 0` must be set in YAML.
 Numeric limits live in validation subschemas to avoid Omni 1.13.3 converting missing values to NaN/null on mount.
 Adding an Additional Disk writes 20 into Size immediately. Existing disks with an omitted, null or zero size also use 20 GiB; a size is no longer required solely to accept that default.
 Clone fields remain visible in both modes: the stock editor does not accept provider-defined visibility rules. Schema conditions validate a required template in clone mode, but cannot hide controls. Its variant selector replaces data when switching, so it is not used to hide saved settings.
@@ -175,6 +179,7 @@ Rollouts temporarily change the MachineSet's machine count; a cluster template s
 Existing-VM reconciliation (`in-place`) compares the VM with the MachineRequestSet provider data, not with the MachineRequest, for the same reason.
 When explicitly enabled, the reconciler can apply supported host configuration changes and grow disks; CPU/memory changes can remain pending until a VM reboot.
 Reducing a managed disk's requested size or changing its storage or storage selector is rejected before any VM change.
+A rejected change leaves the VMs untouched and is logged once per change; it never replaces the machine unless `rollout.in_place_fallback: rolling` (or the `proxmox.omni.siderolabs.io/rollout-in-place-fallback` annotation) is set, in which case affected machines are replaced with a rolling replacement and their disks are deleted.
 New disk slots can specify their own storage.
 Guest networking, installation media/extensions, firmware, and Talos volume changes require reprovisioning and are rejected when an applied configuration snapshot is available.
 The first observation of a legacy VM records a baseline without changing its hardware.
@@ -224,6 +229,8 @@ Pool reservations are persisted in Omni before the VM starts and restored after 
 Overlapping pools share reservations within a provider process; separate provider IDs and external IPAM systems do not coordinate leases.
 Subnet notation is also accepted, with a bounded candidate window; explicit ranges make the intended allocation limits clearer.
 
+Global `dns_servers` and `dns_search_domains` are written to the NoCloud network config and also added as a Talos machine config patch (`machine.network.nameservers` / `searchDomains`), because Talos prefers DHCP-provided resolvers over platform network config. The patch applies to every NIC, including DHCP ones; per-NIC and per-bond nameservers only reach the NoCloud config.
+
 ### HA, replication and hardware mappings
 
 ```yaml
@@ -245,6 +252,8 @@ usb_devices:
 ```
 
 HA affinity rules require Proxmox VE 9+.
+Registering HA resources requires the `Sys.Console` privilege on `/` (Proxmox checks it on `POST /cluster/ha/resources`); with privilege separation both the user and the token need it.
+When a class enables HA, the provider checks this privilege before creating the VM and fails the request with a clear error instead of leaving a running VM without HA.
 Storage replication requires suitable ZFS storage and another eligible node.
 Provisioning requires one candidate node that provides every selected PCI/USB device or mapping.
 
