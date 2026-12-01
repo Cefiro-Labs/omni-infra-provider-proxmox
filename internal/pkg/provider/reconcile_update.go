@@ -69,7 +69,7 @@ func StartMachineSetUpdater(ctx context.Context, cfg MachineSetUpdaterConfig) {
 				return
 			case <-ticker.C:
 				if err := syncProvisionedMachines(ctx, cfg, logger); err != nil {
-					logger.Debug("periodic MachineSet update check encountered an error", zap.Error(err))
+					logger.Warn("periodic MachineSet update check encountered an error", zap.Error(err))
 				}
 			}
 		}
@@ -97,7 +97,7 @@ func syncProvisionedMachines(ctx context.Context, cfg MachineSetUpdaterConfig, l
 		return err
 	}
 
-	strategy := cmp.Or(cfg.Strategy, MachineSetUpdateStrategyReplace)
+	strategy := cmp.Or(cfg.Strategy, MachineSetUpdateStrategyRolling)
 
 	bySet := map[string][]*infra.MachineRequest{}
 
@@ -112,28 +112,7 @@ func syncProvisionedMachines(ctx context.Context, cfg MachineSetUpdaterConfig, l
 	}
 
 	for _, setID := range slices.Sorted(maps.Keys(bySet)) {
-		setReqs := bySet[setID]
-		if strategy == MachineSetUpdateStrategyReplace {
-			reconcileMachineRequestSetRolling(ctx, st, logger, setID, setReqs)
-
-			continue
-		}
-
-		needsReplace := false
-
-		for _, req := range setReqs {
-			if req.Metadata().Phase() != resource.PhaseRunning {
-				continue
-			}
-
-			if reconcileSingleProvisionedRequest(ctx, st, cfg.Provisioner, logger, req) {
-				needsReplace = true
-			}
-		}
-
-		if needsReplace {
-			reconcileMachineRequestSetRolling(ctx, st, logger, setID, setReqs)
-		}
+		reconcileMachineRequestSet(ctx, st, cfg.Provisioner, logger, setID, bySet[setID], strategy)
 	}
 
 	for _, req := range standalone {
@@ -213,6 +192,9 @@ func hashProviderData(providerData string) string {
 
 	canonical := []byte(strings.TrimSpace(providerData))
 	if yaml.Unmarshal(canonical, &value) == nil {
+		// Editing rollout parameters alone must not trigger machine replacement.
+		delete(value, "rollout")
+
 		if encoded, err := json.Marshal(value); err == nil {
 			canonical = encoded
 		}

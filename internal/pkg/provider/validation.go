@@ -66,6 +66,12 @@ func (d *Data) Validate() error {
 		}
 	}
 
+	if d.Rollout != nil {
+		if err := d.Rollout.Validate(); err != nil {
+			return err
+		}
+	}
+
 	if d.FirewallOptions != nil {
 		for _, policy := range []struct {
 			name  string

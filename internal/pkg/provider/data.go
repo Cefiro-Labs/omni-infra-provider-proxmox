@@ -21,6 +21,19 @@ type ReplicationConfig struct {
 	Enabled    bool    `yaml:"enabled,omitempty"`
 }
 
+// RolloutConfig customizes how MachineSet / MachineClass updates roll out across
+// existing VMs (can also be overridden per MachineSet via annotations).
+type RolloutConfig struct {
+	// Strategy selects the rollout mode: "rolling" (default), "recreate", "in-place", or "on-delete".
+	Strategy string `yaml:"strategy,omitempty"`
+	// MaxSurge is the maximum number of extra replacement nodes created above the desired count (default 1 for rolling).
+	MaxSurge *int `yaml:"max_surge,omitempty"`
+	// MaxUnavailable is the maximum number of old nodes torn down simultaneously (default 0 for rolling; 0 = all for recreate).
+	MaxUnavailable *int `yaml:"max_unavailable,omitempty"`
+	// WaitForReady waits for ClusterMachineStatus.Ready (when readable) before retiring old nodes (default true).
+	WaitForReady *bool `yaml:"wait_for_ready,omitempty"`
+}
+
 // VMFirewallOptions configures VM-level Proxmox firewall policy (/nodes/{node}/qemu/{vmid}/firewall/options).
 type VMFirewallOptions struct {
 	Enable     *bool  `yaml:"enable,omitempty"`
@@ -144,6 +157,7 @@ type Data struct {
 	// HA registers the VM as a Proxmox HA resource; its presence also hands placement to HA (pickNode stops spreading the set).
 	HA               *ha.Config         `yaml:"ha,omitempty"`
 	Replication      *ReplicationConfig `yaml:"replication,omitempty"`
+	Rollout          *RolloutConfig     `yaml:"rollout,omitempty"`
 	FirewallOptions  *VMFirewallOptions `yaml:"firewall_options,omitempty"`
 	NetworkFirewall  *bool              `yaml:"network_firewall,omitempty"`
 	OnBoot           *bool              `yaml:"onboot,omitempty"`
