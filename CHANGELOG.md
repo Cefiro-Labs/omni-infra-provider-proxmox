@@ -1,15 +1,37 @@
-## [Omni Infra Provider Proxmox 5.1.0](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v5.1.0)
+## [Omni Infra Provider Proxmox 5.1.0](https://github.com/Termibg22/omni-infra-provider-proxmox/releases/tag/v5.1.0) (2026-12-01)
 
-- Read Proxmox connection settings the config file leaves empty from `PROXMOX_URL`, `PROXMOX_USERNAME`, `PROXMOX_PASSWORD`, `PROXMOX_REALM`, `PROXMOX_TOKEN_ID`, `PROXMOX_TOKEN_SECRET` and `PROXMOX_INSECURE_SKIP_VERIFY`; `--config-file` is optional when the environment provides everything (ported from upstream v0.4.0+).
-- Bump the Omni client to v1.14.1, Talos machinery to v1.15.0-beta.1 and Go to 1.27.4, matching upstream.
+Ports upstream v0.4.0 and the configuration change that followed it. No configuration changes are required to upgrade from 5.0.0.
 
-## [Omni Infra Provider Proxmox 5.0.0](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v5.0.0)
+### Features
 
-- Breaking: Classes using `rollout.strategy: in-place` that relied on automatic replacement must add `rollout.in_place_fallback: rolling`.
-- The `in-place` rollout strategy no longer replaces machines when a change cannot be applied to a running VM (for example shrinking a disk): the VMs are left untouched and the rejection is logged once. Set `rollout.in_place_fallback: rolling` (or the `proxmox.omni.siderolabs.io/rollout-in-place-fallback` annotation) to keep the previous replace-on-failure behaviour.
-- Log repeated in-place reconciliation failures once per change instead of on every sync interval.
-- Check the `Sys.Console` privilege on `/` before creating a VM whose class enables HA, so a missing privilege fails the request before any VM exists instead of leaving a running VM retrying HA registration. Document the privilege.
-- Apply global `dns_servers` / `dns_search_domains` as a Talos machine config patch as well, so they take effect on DHCP interfaces where Talos previously preferred the DHCP resolvers.
+- Read Proxmox connection settings that the config file leaves empty from `PROXMOX_URL`, `PROXMOX_USERNAME`, `PROXMOX_PASSWORD`, `PROXMOX_REALM`, `PROXMOX_TOKEN_ID`, `PROXMOX_TOKEN_SECRET` and `PROXMOX_INSECURE_SKIP_VERIFY`. `--config-file` is optional when the environment provides everything.
+- Values in the file take precedence. When the file already picks an authentication method, only that method is completed from the environment. `nodeGroups`, `minVMID` and `maxVMID` are only read from the file; unknown fields are still rejected.
+
+### Dependencies
+
+- Omni client v1.14.1, Talos machinery v1.15.0-beta.1, Go 1.27.4.
+
+## [Omni Infra Provider Proxmox 5.0.0](https://github.com/Termibg22/omni-infra-provider-proxmox/releases/tag/v5.0.0) (2026-12-01)
+
+### Upgrade notes
+
+- Rollouts are on by default: `--machineset-sync-interval` now defaults to `30s` (was `0`) and `--machineset-update-strategy` to `rolling`, which replaces outdated VMs and deletes their disks. Use `--machineset-update-strategy on-delete` to keep the 4.1.x behaviour (class changes only reach new machines), `in-place` to keep the opt-in live updates of 4.1.x, or `--machineset-sync-interval 0` to turn reconciliation off.
+- Rollouts need an Omni service account with the Operator role (`omnictl serviceaccount create proxmox-rollouts --role=Operator`), passed as `OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY` or `--omni-rollout-service-account-key`. The infrastructure provider key cannot read MachineSets, Machine Classes or MachineRequestSets; without the second key the provider logs a warning and leaves existing VMs untouched.
+- Classes that enable HA need `Sys.Console` on `/` for the Proxmox user, and for the token when privilege separation is enabled.
+- Global `dns_servers` / `dns_search_domains` now override DHCP-provided resolvers on new and replaced machines.
+
+### Features
+
+- Roll out Machine Class and MachineSet changes to existing VMs with the `rolling`, `recreate`, `in-place` or `on-delete` strategy. Configure it per class in the new Node Rollout section (`rollout.strategy`, `max_surge`, `max_unavailable`, `wait_for_ready`, `in_place_fallback`) or per MachineSet with `proxmox.omni.siderolabs.io/rollout-*` annotations.
+- Rolling replacement waits until the replacement has joined the cluster and is Ready before removing the outdated machine. Control plane MachineSets always create replacements first. Editing only rollout settings does not replace machines.
+- Apply global `dns_servers` / `dns_search_domains` as a Talos machine config patch as well, so they take effect on DHCP interfaces.
+
+### Fixes
+
+- Detect Machine Class / MachineSet changes from the MachineRequestSet, since Omni never rewrites existing MachineRequests. In-place updates apply that data instead of the stale request data.
+- The `in-place` strategy no longer replaces machines when a change cannot be applied to a running VM (for example shrinking a disk). The VMs are left untouched and the rejection is logged once per change. Set `rollout.in_place_fallback: rolling` (or the `proxmox.omni.siderolabs.io/rollout-in-place-fallback` annotation) to replace them instead.
+- Check `Sys.Console` on `/` before creating a VM whose class enables HA, so a missing privilege fails the request before any VM exists instead of leaving a running VM retrying HA registration.
+- Serialize updates and teardown of the same machine and release a reserved VMID when VM creation fails.
 - Explain in the form help that Start at Boot, Ballooning Device and VirtIO RNG show unchecked while defaulting to on, and that `0` for HA restart/relocate limits must be set in YAML.
 
 ## [Omni Infra Provider Proxmox 4.1.11](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v4.1.11)
