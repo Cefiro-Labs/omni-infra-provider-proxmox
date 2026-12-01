@@ -233,11 +233,23 @@ func TestParseMachineSetUpdateStrategy(t *testing.T) {
 
 	s, err := ParseMachineSetUpdateStrategy("")
 	require.NoError(t, err)
-	require.Equal(t, MachineSetUpdateStrategyReplace, s)
+	require.Equal(t, MachineSetUpdateStrategyRolling, s)
+
+	s, err = ParseMachineSetUpdateStrategy("replace")
+	require.NoError(t, err)
+	require.Equal(t, MachineSetUpdateStrategyRolling, s)
+
+	s, err = ParseMachineSetUpdateStrategy("recreate")
+	require.NoError(t, err)
+	require.Equal(t, MachineSetUpdateStrategyRecreate, s)
 
 	s, err = ParseMachineSetUpdateStrategy("live")
 	require.NoError(t, err)
-	require.Equal(t, MachineSetUpdateStrategyLive, s)
+	require.Equal(t, MachineSetUpdateStrategyInPlace, s)
+
+	s, err = ParseMachineSetUpdateStrategy("on-delete")
+	require.NoError(t, err)
+	require.Equal(t, MachineSetUpdateStrategyOnDelete, s)
 
 	_, err = ParseMachineSetUpdateStrategy("invalid")
 	require.Error(t, err)
@@ -653,4 +665,190 @@ func TestIsClusterMachineReadyFallsBackOnPermissionOrReadError(t *testing.T) {
 
 	st := deniedClusterMachineState{State: state.WrapCore(inmem.NewState())}
 	require.True(t, isClusterMachineReadyIfPresent(context.Background(), st, zap.NewNop(), "uuid-1"))
+}
+
+func TestRolloutRecreateStrategyTearsDownOldNodesFirst(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	st := state.WrapCore(inmem.NewState())
+
+	const (
+		setID       = "gpu-workers"
+		oldProvider = "cores: 4\n"
+		newProvider = "cores: 8\n"
+	)
+
+	ms := omni.NewMachineSet(setID)
+	ms.Metadata().Annotations().Set(rolloutStrategyAnnotation, "recreate")
+	ms.TypedSpec().Value.MachineClass = &specs.MachineSetSpec_MachineAllocation{
+		Name:         "proxmox-gpu",
+		MachineCount: 2,
+	}
+	require.NoError(t, st.Create(ctx, ms))
+
+	_, msn1 := seedProvisionedMachine(t, st, setID, "req-1", "uuid-1", 101, oldProvider, newProvider, true)
+	_, msn2 := seedProvisionedMachine(t, st, setID, "req-2", "uuid-2", 102, oldProvider, newProvider, true)
+
+	cfg := MachineSetUpdaterConfig{
+		Provisioner: NewProvisioner(nil),
+		State:       st,
+		ProviderID:  "proxmox",
+		Strategy:    MachineSetUpdateStrategyRolling,
+	}
+
+	// Recreate with default max_unavailable=0 tears down ALL outdated nodes without surging MachineCount.
+	require.NoError(t, syncProvisionedMachines(ctx, cfg, zap.NewNop()))
+
+	msCur, err := safe.StateGetByID[*omni.MachineSet](ctx, st, setID)
+	require.NoError(t, err)
+	require.Equal(t, uint32(2), msCur.TypedSpec().Value.MachineClass.MachineCount)
+
+	got1, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn1.Metadata().ID())
+	require.NoError(t, err)
+	require.Equal(t, resource.PhaseTearingDown, got1.Metadata().Phase())
+
+	got2, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn2.Metadata().ID())
+	require.NoError(t, err)
+	require.Equal(t, resource.PhaseTearingDown, got2.Metadata().Phase())
+}
+
+func TestRolloutRollingWithMaxSurge2AndMachineSetAnnotations(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	st := state.WrapCore(inmem.NewState())
+
+	const (
+		setID       = "app-workers"
+		oldProvider = "cores: 2\n"
+		newProvider = "cores: 4\nrollout:\n  strategy: rolling\n  max_surge: 1\n"
+	)
+
+	ms := omni.NewMachineSet(setID)
+	// MachineSet annotation overrides MachineClass max_surge: 1 -> 2.
+	ms.Metadata().Annotations().Set(rolloutMaxSurgeAnnotation, "2")
+	ms.TypedSpec().Value.MachineClass = &specs.MachineSetSpec_MachineAllocation{
+		Name:         "proxmox-app",
+		MachineCount: 3,
+	}
+	require.NoError(t, st.Create(ctx, ms))
+
+	_, msn1 := seedProvisionedMachine(t, st, setID, "req-1", "uuid-1", 101, oldProvider, newProvider, true)
+	_, msn2 := seedProvisionedMachine(t, st, setID, "req-2", "uuid-2", 102, oldProvider, newProvider, true)
+	_, msn3 := seedProvisionedMachine(t, st, setID, "req-3", "uuid-3", 103, oldProvider, newProvider, true)
+
+	cfg := MachineSetUpdaterConfig{
+		Provisioner: NewProvisioner(nil),
+		State:       st,
+		ProviderID:  "proxmox",
+		Strategy:    MachineSetUpdateStrategyRolling,
+	}
+
+	// Tick 1: surges 3 -> 5 (max_surge=2).
+	require.NoError(t, syncProvisionedMachines(ctx, cfg, zap.NewNop()))
+
+	msCur, err := safe.StateGetByID[*omni.MachineSet](ctx, st, setID)
+	require.NoError(t, err)
+	require.Equal(t, uint32(5), msCur.TypedSpec().Value.MachineClass.MachineCount)
+
+	// Simulate 2 replacement machines provisioned & ready.
+	seedProvisionedMachine(t, st, setID, "req-4", "uuid-4", 104, newProvider, newProvider, true)
+	seedProvisionedMachine(t, st, setID, "req-5", "uuid-5", 105, newProvider, newProvider, true)
+
+	// Tick 2: tears down 2 old nodes (req-1, req-2), keeps req-3 running, restores count to 3.
+	require.NoError(t, syncProvisionedMachines(ctx, cfg, zap.NewNop()))
+
+	got1, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn1.Metadata().ID())
+	require.NoError(t, err)
+	require.Equal(t, resource.PhaseTearingDown, got1.Metadata().Phase())
+
+	got2, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn2.Metadata().ID())
+	require.NoError(t, err)
+	require.Equal(t, resource.PhaseTearingDown, got2.Metadata().Phase())
+
+	got3, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn3.Metadata().ID())
+	require.NoError(t, err)
+	require.Equal(t, resource.PhaseRunning, got3.Metadata().Phase())
+
+	msCur, err = safe.StateGetByID[*omni.MachineSet](ctx, st, setID)
+	require.NoError(t, err)
+	require.Equal(t, uint32(3), msCur.TypedSpec().Value.MachineClass.MachineCount)
+}
+
+func TestRolloutRollingZeroSurgeAndOnDelete(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	st := state.WrapCore(inmem.NewState())
+
+	// 1. max_surge=0, max_unavailable=1 tears down 1 node at a time without surging.
+	ms := omni.NewMachineSet("zero-surge")
+	ms.Metadata().Annotations().Set(rolloutStrategyAnnotation, "rolling")
+	ms.Metadata().Annotations().Set(rolloutMaxSurgeAnnotation, "0")
+	ms.Metadata().Annotations().Set(rolloutMaxUnavailableAnnotation, "1")
+	ms.TypedSpec().Value.MachineClass = &specs.MachineSetSpec_MachineAllocation{Name: "cls", MachineCount: 2}
+	require.NoError(t, st.Create(ctx, ms))
+
+	_, msn1 := seedProvisionedMachine(t, st, "zero-surge", "zs-1", "uuid-zs-1", 201, "cores: 2\n", "cores: 4\n", true)
+	_, msn2 := seedProvisionedMachine(t, st, "zero-surge", "zs-2", "uuid-zs-2", 202, "cores: 2\n", "cores: 4\n", true)
+
+	// 2. on-delete leaves existing outdated machines untouched.
+	msOD := omni.NewMachineSet("on-delete-set")
+	msOD.Metadata().Annotations().Set(rolloutStrategyAnnotation, "on-delete")
+	msOD.TypedSpec().Value.MachineClass = &specs.MachineSetSpec_MachineAllocation{Name: "cls-od", MachineCount: 1}
+	require.NoError(t, st.Create(ctx, msOD))
+
+	_, msnOD := seedProvisionedMachine(t, st, "on-delete-set", "od-1", "uuid-od-1", 203, "cores: 2\n", "cores: 4\n", true)
+
+	cfg := MachineSetUpdaterConfig{
+		Provisioner: NewProvisioner(nil),
+		State:       st,
+		ProviderID:  "proxmox",
+		Strategy:    MachineSetUpdateStrategyRolling,
+	}
+
+	require.NoError(t, syncProvisionedMachines(ctx, cfg, zap.NewNop()))
+
+	got1, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn1.Metadata().ID())
+	require.NoError(t, err)
+	require.Equal(t, resource.PhaseTearingDown, got1.Metadata().Phase())
+
+	got2, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msn2.Metadata().ID())
+	require.NoError(t, err)
+	require.Equal(t, resource.PhaseRunning, got2.Metadata().Phase())
+
+	gotOD, err := safe.StateGetByID[*omni.MachineSetNode](ctx, st, msnOD.Metadata().ID())
+	require.NoError(t, err)
+	require.Equal(t, resource.PhaseRunning, gotOD.Metadata().Phase())
+}
+
+func TestRolloutNativeMaxParallelismHashExclusionAndValidation(t *testing.T) {
+	t.Parallel()
+
+	// Editing rollout settings alone must not change the ProviderData hash.
+	require.Equal(t,
+		hashProviderData("cores: 2\nmemory: 4096\n"),
+		hashProviderData("cores: 2\nmemory: 4096\nrollout:\n  strategy: recreate\n  max_surge: 0\n"),
+	)
+
+	// Native Omni MachineSet Rolling MaxParallelism sets default max_surge.
+	ms := omni.NewMachineSet("native-set")
+	ms.TypedSpec().Value.UpdateStrategy = specs.MachineSetSpec_Rolling
+	ms.TypedSpec().Value.UpdateStrategyConfig = &specs.MachineSetSpec_UpdateStrategyConfig{
+		Rolling: &specs.MachineSetSpec_RollingUpdateStrategyConfig{MaxParallelism: 3},
+	}
+
+	policy := resolveRolloutPolicy(&setReplacementTarget{machineSet: ms}, "", MachineSetUpdateStrategyRolling, zap.NewNop())
+	require.Equal(t, 3, policy.maxSurge)
+
+	// Validation rejects invalid rollout configs.
+	zero := 0
+	neg := -1
+
+	require.ErrorContains(t, (&RolloutConfig{Strategy: "bogus"}).Validate(), "rollout.strategy")
+	require.ErrorContains(t, (&RolloutConfig{MaxSurge: &neg}).Validate(), "max_surge")
+	require.ErrorContains(t, (&RolloutConfig{MaxUnavailable: &neg}).Validate(), "max_unavailable")
+	require.ErrorContains(t, (&RolloutConfig{Strategy: "rolling", MaxSurge: &zero, MaxUnavailable: &zero}).Validate(), "cannot both be 0")
+	require.NoError(t, (&RolloutConfig{Strategy: "recreate", MaxSurge: &zero, MaxUnavailable: &zero}).Validate())
 }

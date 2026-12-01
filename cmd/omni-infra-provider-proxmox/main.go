@@ -250,7 +250,7 @@ func init() {
 	rootCmd.Flags().DurationVar(&cfg.editorKeepaliveInterval, "editor-keepalive-interval", 30*time.Second,
 		"provider metadata heartbeat to prevent idle editor connection resets (0 disables; does not refresh the schema)")
 	rootCmd.Flags().DurationVar(&cfg.machineSetSyncInterval, "machineset-sync-interval", 30*time.Second, "interval for reconciling MachineSet / MachineRequest changes on existing VMs (0 disables)")
-	rootCmd.Flags().StringVar(&cfg.machineSetUpdateStrategy, "machineset-update-strategy", string(provider.MachineSetUpdateStrategyReplace), "how MachineSet changes update existing VMs: replace (rolling provision-new/deprovision-old) or live (in-place with fallback to replace)")
+	rootCmd.Flags().StringVar(&cfg.machineSetUpdateStrategy, "machineset-update-strategy", string(provider.MachineSetUpdateStrategyRolling), "default rollout strategy when not overridden on MachineSet or MachineClass: rolling, recreate, in-place, or on-delete")
 
 	rootCmd.Flags().StringVar(&cfg.schemaMode, "schema-mode", "basic", "compatibility setting: basic and advanced both use the same VM form")
 

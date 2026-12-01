@@ -20,6 +20,7 @@ import (
 	"github.com/siderolabs/omni/client/pkg/omni/resources/infra"
 	"github.com/siderolabs/omni/client/pkg/omni/resources/omni"
 	"go.uber.org/zap"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
@@ -29,26 +30,204 @@ import (
 type MachineSetUpdateStrategy string
 
 const (
-	// MachineSetUpdateStrategyReplace performs a create-before-destroy rolling replacement:
-	// it surges +1 machine with the new ProviderData, waits until it is provisioned and ready,
-	// then tears down one outdated machine and restores the target count.
+	// MachineSetUpdateStrategyRolling performs a rolling replacement controlled by
+	// max_surge and max_unavailable (defaults to create-before-destroy: max_surge=1, max_unavailable=0).
+	MachineSetUpdateStrategyRolling MachineSetUpdateStrategy = "rolling"
+	// MachineSetUpdateStrategyReplace is a backward-compatible alias for MachineSetUpdateStrategyRolling.
 	MachineSetUpdateStrategyReplace MachineSetUpdateStrategy = "replace"
-	// MachineSetUpdateStrategyLive attempts an in-place Proxmox VM update first and falls
+	// MachineSetUpdateStrategyRecreate tears down outdated machines first (up to max_unavailable,
+	// or all outdated at once when max_unavailable=0) and lets Omni provision replacements.
+	MachineSetUpdateStrategyRecreate MachineSetUpdateStrategy = "recreate"
+	// MachineSetUpdateStrategyInPlace attempts an in-place Proxmox VM update first and falls
 	// back to rolling replacement when the change requires reprovisioning.
+	MachineSetUpdateStrategyInPlace MachineSetUpdateStrategy = "in-place"
+	// MachineSetUpdateStrategyLive is a backward-compatible alias for MachineSetUpdateStrategyInPlace.
 	MachineSetUpdateStrategyLive MachineSetUpdateStrategy = "live"
+	// MachineSetUpdateStrategyOnDelete leaves existing machines untouched; only newly created
+	// machines receive the updated configuration.
+	MachineSetUpdateStrategyOnDelete MachineSetUpdateStrategy = "on-delete"
 
 	rollingReplaceTargetSizeAnnotation = "proxmox.omni.siderolabs.io/rolling-replace-target-size"
+
+	// MachineSet / MachineRequestSet annotation overrides for node rollout behavior.
+	rolloutStrategyAnnotation       = "proxmox.omni.siderolabs.io/rollout-strategy"
+	rolloutMaxSurgeAnnotation       = "proxmox.omni.siderolabs.io/rollout-max-surge"
+	rolloutMaxUnavailableAnnotation = "proxmox.omni.siderolabs.io/rollout-max-unavailable"
+	rolloutWaitForReadyAnnotation   = "proxmox.omni.siderolabs.io/rollout-wait-for-ready"
 )
 
-// ParseMachineSetUpdateStrategy validates a CLI strategy value.
+// ParseMachineSetUpdateStrategy validates and canonicalizes a rollout strategy value.
 func ParseMachineSetUpdateStrategy(raw string) (MachineSetUpdateStrategy, error) {
-	switch MachineSetUpdateStrategy(raw) {
-	case "", MachineSetUpdateStrategyReplace:
-		return MachineSetUpdateStrategyReplace, nil
-	case MachineSetUpdateStrategyLive:
-		return MachineSetUpdateStrategyLive, nil
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "rolling", "replace":
+		return MachineSetUpdateStrategyRolling, nil
+	case "recreate":
+		return MachineSetUpdateStrategyRecreate, nil
+	case "in-place", "live":
+		return MachineSetUpdateStrategyInPlace, nil
+	case "on-delete", "manual":
+		return MachineSetUpdateStrategyOnDelete, nil
 	default:
-		return "", fmt.Errorf("machineset-update-strategy must be replace or live")
+		return "", fmt.Errorf("rollout strategy %q must be rolling, recreate, in-place, or on-delete", raw)
+	}
+}
+
+// Validate checks rollout configuration fields in MachineClass ProviderData.
+func (r *RolloutConfig) Validate() error {
+	if r == nil {
+		return nil
+	}
+
+	strategy, err := ParseMachineSetUpdateStrategy(r.Strategy)
+	if err != nil {
+		return fmt.Errorf("rollout.strategy: %w", err)
+	}
+
+	if r.MaxSurge != nil && *r.MaxSurge < 0 {
+		return fmt.Errorf("rollout.max_surge must be nonnegative")
+	}
+
+	if r.MaxUnavailable != nil && *r.MaxUnavailable < 0 {
+		return fmt.Errorf("rollout.max_unavailable must be nonnegative")
+	}
+
+	if strategy == MachineSetUpdateStrategyRolling &&
+		r.MaxSurge != nil && *r.MaxSurge == 0 &&
+		(r.MaxUnavailable == nil || *r.MaxUnavailable == 0) {
+		return fmt.Errorf("rollout.max_surge and rollout.max_unavailable cannot both be 0 in rolling strategy")
+	}
+
+	return nil
+}
+
+type effectiveRolloutPolicy struct {
+	strategy       MachineSetUpdateStrategy
+	maxSurge       int
+	maxUnavailable int
+	waitForReady   bool
+}
+
+func resolveRolloutPolicy(
+	target *setReplacementTarget,
+	desiredProviderData string,
+	cliDefault MachineSetUpdateStrategy,
+	logger *zap.Logger,
+) effectiveRolloutPolicy {
+	defaultStrategy, err := ParseMachineSetUpdateStrategy(string(cliDefault))
+	if err != nil {
+		defaultStrategy = MachineSetUpdateStrategyRolling
+	}
+
+	policy := effectiveRolloutPolicy{
+		strategy:       defaultStrategy,
+		maxSurge:       1,
+		maxUnavailable: 0,
+		waitForReady:   true,
+	}
+
+	var maxSurgeSet, maxUnavailableSet bool
+
+	// 1. Lowest override layer: Omni native MachineSet.Spec.UpdateStrategyConfig.Rolling.MaxParallelism.
+	if target != nil && target.machineSet != nil {
+		spec := target.machineSet.TypedSpec().Value
+		if spec.UpdateStrategy == specs.MachineSetSpec_Rolling &&
+			spec.UpdateStrategyConfig != nil &&
+			spec.UpdateStrategyConfig.Rolling != nil &&
+			spec.UpdateStrategyConfig.Rolling.MaxParallelism > 0 {
+			policy.maxSurge = int(spec.UpdateStrategyConfig.Rolling.MaxParallelism)
+			maxSurgeSet = true
+		}
+	}
+
+	// 2. MachineClass ProviderData `rollout:` block.
+	if strings.TrimSpace(desiredProviderData) != "" {
+		var parsed Data
+		if yaml.Unmarshal([]byte(desiredProviderData), &parsed) == nil && parsed.Rollout != nil {
+			rc := parsed.Rollout
+			if rc.Strategy != "" {
+				if s, parseErr := ParseMachineSetUpdateStrategy(rc.Strategy); parseErr == nil {
+					policy.strategy = s
+				} else {
+					logger.Warn("ignoring invalid rollout.strategy in ProviderData", zap.String("value", rc.Strategy), zap.Error(parseErr))
+				}
+			}
+
+			if rc.MaxSurge != nil && *rc.MaxSurge >= 0 {
+				policy.maxSurge = *rc.MaxSurge
+				maxSurgeSet = true
+			}
+
+			if rc.MaxUnavailable != nil && *rc.MaxUnavailable >= 0 {
+				policy.maxUnavailable = *rc.MaxUnavailable
+				maxUnavailableSet = true
+			}
+
+			if rc.WaitForReady != nil {
+				policy.waitForReady = *rc.WaitForReady
+			}
+		}
+	}
+
+	// 3. MachineRequestSet annotations (overridden by MachineSet annotations below).
+	if target != nil && target.machineRequestSet != nil {
+		applyRolloutAnnotations(target.machineRequestSet.Metadata(), &policy, &maxSurgeSet, &maxUnavailableSet, logger)
+	}
+
+	// 4. Highest precedence: MachineSet annotations.
+	if target != nil && target.machineSet != nil {
+		applyRolloutAnnotations(target.machineSet.Metadata(), &policy, &maxSurgeSet, &maxUnavailableSet, logger)
+	}
+
+	// Guard against both maxSurge and maxUnavailable being 0 in rolling mode.
+	if policy.strategy == MachineSetUpdateStrategyRolling && policy.maxSurge == 0 && policy.maxUnavailable == 0 {
+		if maxSurgeSet && !maxUnavailableSet {
+			policy.maxUnavailable = 1
+		} else {
+			policy.maxSurge = 1
+		}
+	}
+
+	return policy
+}
+
+func applyRolloutAnnotations(
+	md *resource.Metadata,
+	policy *effectiveRolloutPolicy,
+	maxSurgeSet, maxUnavailableSet *bool,
+	logger *zap.Logger,
+) {
+	if raw, ok := md.Annotations().Get(rolloutStrategyAnnotation); ok && strings.TrimSpace(raw) != "" {
+		if s, err := ParseMachineSetUpdateStrategy(raw); err == nil {
+			policy.strategy = s
+		} else {
+			logger.Warn("ignoring invalid rollout strategy annotation", zap.String("annotation", rolloutStrategyAnnotation), zap.String("value", raw), zap.Error(err))
+		}
+	}
+
+	if raw, ok := md.Annotations().Get(rolloutMaxSurgeAnnotation); ok && strings.TrimSpace(raw) != "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n >= 0 {
+			policy.maxSurge = n
+			*maxSurgeSet = true
+		} else {
+			logger.Warn("ignoring invalid rollout max-surge annotation", zap.String("annotation", rolloutMaxSurgeAnnotation), zap.String("value", raw))
+		}
+	}
+
+	if raw, ok := md.Annotations().Get(rolloutMaxUnavailableAnnotation); ok && strings.TrimSpace(raw) != "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n >= 0 {
+			policy.maxUnavailable = n
+			*maxUnavailableSet = true
+		} else {
+			logger.Warn("ignoring invalid rollout max-unavailable annotation", zap.String("annotation", rolloutMaxUnavailableAnnotation), zap.String("value", raw))
+		}
+	}
+
+	if raw, ok := md.Annotations().Get(rolloutWaitForReadyAnnotation); ok && strings.TrimSpace(raw) != "" {
+		if b, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil {
+			policy.waitForReady = b
+		} else {
+			logger.Warn("ignoring invalid rollout wait-for-ready annotation", zap.String("annotation", rolloutWaitForReadyAnnotation), zap.String("value", raw))
+		}
 	}
 }
 
@@ -185,19 +364,23 @@ func resolveSetDesiredProviderData(ctx context.Context, st state.State, target *
 		return target.machineRequestSet.TypedSpec().Value.ProviderData, desiredClass
 	}
 
-	if className, ok := req.Metadata().Labels().Get(omni.LabelMachineClassName); ok && className != "" {
-		if desiredClass == "" {
-			desiredClass = className
-		}
+	if req != nil {
+		if className, ok := req.Metadata().Labels().Get(omni.LabelMachineClassName); ok && className != "" {
+			if desiredClass == "" {
+				desiredClass = className
+			}
 
-		if mc, err := safe.StateGetByID[*omni.MachineClass](ctx, st, className); err == nil {
-			if prov := mc.TypedSpec().Value.AutoProvision; prov != nil && strings.TrimSpace(prov.ProviderData) != "" {
-				return prov.ProviderData, desiredClass
+			if mc, err := safe.StateGetByID[*omni.MachineClass](ctx, st, className); err == nil {
+				if prov := mc.TypedSpec().Value.AutoProvision; prov != nil && strings.TrimSpace(prov.ProviderData) != "" {
+					return prov.ProviderData, desiredClass
+				}
 			}
 		}
+
+		return req.TypedSpec().Value.ProviderData, desiredClass
 	}
 
-	return req.TypedSpec().Value.ProviderData, desiredClass
+	return "", desiredClass
 }
 
 func readTargetSizeAnnotation(md *resource.Metadata, fallback int) (int, bool) {
@@ -220,26 +403,99 @@ type setRequestEntry struct {
 	machine *resources.Machine
 }
 
-// reconcileMachineRequestSetRolling orchestrates a create-before-destroy rolling
-// replacement for a single MachineRequestSet whenever its ProviderData or MachineClass changes:
-//  1. Wait if any member is provisioning, not ready, or tearing down.
-//  2. Surge the set size by +1 so Omni provisions a new VM with the new config.
-//  3. Once the new machine is provisioned and ready, tear down one outdated machine
-//     (via MachineSetNode for graceful drain when present, else MachineRequest) and
-//     restore the original target size.
-func reconcileMachineRequestSetRolling(
+// reconcileMachineRequestSet coordinates updates for a MachineRequestSet according to its
+// resolved rollout policy (rolling, recreate, in-place, or on-delete).
+func reconcileMachineRequestSet(
 	ctx context.Context,
 	st state.State,
+	prov *Provisioner,
 	logger *zap.Logger,
 	setID string,
 	reqs []*infra.MachineRequest,
+	cliDefaultStrategy MachineSetUpdateStrategy,
 ) {
+	if len(reqs) == 0 {
+		return
+	}
+
 	slices.SortFunc(reqs, func(a, b *infra.MachineRequest) int {
 		return cmp.Compare(a.Metadata().ID(), b.Metadata().ID())
 	})
 
 	target, targetErr := findReplacementTarget(ctx, st, setID, reqs)
+	sampleDesired, _ := resolveSetDesiredProviderData(ctx, st, target, reqs[0])
+	policy := resolveRolloutPolicy(target, sampleDesired, cliDefaultStrategy, logger)
 
+	if policy.strategy == MachineSetUpdateStrategyOnDelete {
+		adoptLegacySetMachines(ctx, st, logger, reqs)
+
+		return
+	}
+
+	if policy.strategy == MachineSetUpdateStrategyInPlace {
+		needsReplace := false
+
+		for _, req := range reqs {
+			if req.Metadata().Phase() != resource.PhaseRunning {
+				continue
+			}
+
+			if reconcileSingleProvisionedRequest(ctx, st, prov, logger, req) {
+				needsReplace = true
+			}
+		}
+
+		if !needsReplace {
+			return
+		}
+
+		// Fall back to rolling replacement when creation-only fields changed.
+		policy.strategy = MachineSetUpdateStrategyRolling
+	}
+
+	reconcileMachineRequestSetWithPolicy(ctx, st, logger, setID, reqs, target, targetErr, policy)
+}
+
+func adoptLegacySetMachines(ctx context.Context, st state.State, logger *zap.Logger, reqs []*infra.MachineRequest) {
+	for _, req := range reqs {
+		if req.Metadata().Phase() != resource.PhaseRunning {
+			continue
+		}
+
+		reqID := req.Metadata().ID()
+
+		status, err := safe.StateGetByID[*infra.MachineRequestStatus](ctx, st, reqID)
+		if err != nil || status.TypedSpec().Value.Stage != specs.MachineRequestStatusSpec_PROVISIONED {
+			continue
+		}
+
+		machine, err := safe.StateGetByID[*resources.Machine](ctx, st, reqID)
+		if err != nil || machine.TypedSpec().Value.Vmid == 0 {
+			continue
+		}
+
+		if currentHash, _ := machine.Metadata().Annotations().Get(providerDataHashAnnotation); currentHash == "" {
+			if _, updErr := safe.StateUpdateWithConflicts(ctx, st, machine.Metadata(), func(m *resources.Machine) error {
+				recordAppliedProviderData(m, req.TypedSpec().Value.ProviderData)
+
+				return nil
+			}, state.WithUpdateOwner(machine.Metadata().Owner())); updErr != nil {
+				logger.Warn("failed to record initial provider data", zap.String("requestID", reqID), zap.Error(updErr))
+			}
+		}
+	}
+}
+
+func reconcileMachineRequestSetWithPolicy(
+	ctx context.Context,
+	st state.State,
+	logger *zap.Logger,
+	setID string,
+	reqs []*infra.MachineRequest,
+	target *setReplacementTarget,
+	targetErr error,
+	policy effectiveRolloutPolicy,
+) {
 	var (
 		hasInFlight bool
 		outdated    []setRequestEntry
@@ -269,7 +525,7 @@ func reconcileMachineRequestSetRolling(
 			continue
 		}
 
-		if !isClusterMachineReadyIfPresent(ctx, st, logger, cmp.Or(status.TypedSpec().Value.Id, machine.TypedSpec().Value.Uuid)) {
+		if policy.waitForReady && !isClusterMachineReadyIfPresent(ctx, st, logger, cmp.Or(status.TypedSpec().Value.Id, machine.TypedSpec().Value.Uuid)) {
 			hasInFlight = true
 
 			continue
@@ -305,11 +561,51 @@ func reconcileMachineRequestSetRolling(
 
 	if hasInFlight {
 		if len(outdated) > 0 {
-			logger.Info("rolling replacement waiting for in-flight machine provisioning or teardown",
+			logger.Info("rollout waiting for in-flight machine provisioning or teardown",
 				zap.String("machineRequestSet", setID),
+				zap.String("strategy", string(policy.strategy)),
 				zap.Int("outdatedCount", len(outdated)),
 				zap.Int("upToDateCount", len(upToDate)),
 			)
+		}
+
+		return
+	}
+
+	// Recreate or rolling with max_surge=0: tear down outdated machines first, then let Omni provision replacements.
+	if policy.strategy == MachineSetUpdateStrategyRecreate || (policy.strategy == MachineSetUpdateStrategyRolling && policy.maxSurge == 0) {
+		if len(outdated) == 0 {
+			if target != nil && target.hasTarget {
+				if err := target.setCount(ctx, st, target.targetSize, nil); err != nil {
+					logger.Warn("failed to clear rollout target size annotation", zap.String("machineRequestSet", setID), zap.Error(err))
+				}
+			}
+
+			return
+		}
+
+		batch := len(outdated)
+		if policy.maxUnavailable > 0 {
+			batch = min(policy.maxUnavailable, len(outdated))
+		} else if policy.strategy == MachineSetUpdateStrategyRolling {
+			batch = 1
+		}
+
+		logger.Info("rollout: deprovisioning outdated machines before provisioning replacements",
+			zap.String("machineRequestSet", setID),
+			zap.String("strategy", string(policy.strategy)),
+			zap.Int("batch", batch),
+			zap.Int("outdatedCount", len(outdated)),
+		)
+
+		for _, victim := range outdated[:batch] {
+			if err := teardownOutdatedMachine(ctx, st, victim); err != nil {
+				logger.Warn("failed to tear down outdated machine during rollout",
+					zap.String("machineRequestSet", setID),
+					zap.String("requestID", victim.req.Metadata().ID()),
+					zap.Error(err),
+				)
+			}
 		}
 
 		return
@@ -336,7 +632,7 @@ func reconcileMachineRequestSetRolling(
 		return
 	}
 
-	// Phase 1: Surge +1 so Omni provisions a replacement machine with the new ProviderData first.
+	// Phase 1: Surge by up to min(maxSurge, len(outdated)) so Omni provisions replacement machines first.
 	if !target.hasTarget || target.currentCount <= target.targetSize {
 		baseSize := target.targetSize
 		if !target.hasTarget {
@@ -347,14 +643,18 @@ func reconcileMachineRequestSetRolling(
 			return
 		}
 
-		logger.Info("starting rolling replacement: provisioning new machine with updated configuration",
+		surge := min(max(1, policy.maxSurge), len(outdated))
+
+		logger.Info("starting rolling replacement: provisioning new machines with updated configuration",
 			zap.String("machineRequestSet", setID),
 			zap.Int("targetSize", baseSize),
-			zap.Int("surgeSize", baseSize+1),
+			zap.Int("surgeSize", baseSize+surge),
+			zap.Int("maxSurge", policy.maxSurge),
+			zap.Int("maxUnavailable", policy.maxUnavailable),
 			zap.Int("outdatedCount", len(outdated)),
 		)
 
-		if err := target.setCount(ctx, st, baseSize+1, &baseSize); err != nil {
+		if err := target.setCount(ctx, st, baseSize+surge, &baseSize); err != nil {
 			logger.Warn("failed to surge MachineSet for rolling replacement",
 				zap.String("machineRequestSet", setID), zap.Error(err))
 		}
@@ -362,35 +662,50 @@ func reconcileMachineRequestSetRolling(
 		return
 	}
 
-	// Phase 2: Wait until at least one up-to-date machine is provisioned and ready
-	// and the surged count has materialized before tearing down an outdated machine.
+	// Phase 2: Wait until the surged count has materialized and at least one up-to-date
+	// machine is provisioned and ready before tearing down outdated machines.
 	if len(upToDate) == 0 || len(outdated)+len(upToDate) < target.currentCount {
 		return
 	}
 
-	victim := outdated[0]
-	victimID := victim.req.Metadata().ID()
+	surgedExtra := target.currentCount - target.targetSize
+	toRemove := min(surgedExtra+policy.maxUnavailable, len(outdated))
+	if toRemove <= 0 {
+		toRemove = 1
+	}
 
-	logger.Info("rolling replacement: deprovisioning outdated machine after replacement is ready",
-		zap.String("machineRequestSet", setID),
-		zap.String("requestID", victimID),
-		zap.Int32("vmid", victim.machine.TypedSpec().Value.Vmid),
-	)
+	removed := 0
 
-	if err := teardownOutdatedMachine(ctx, st, victim); err != nil {
-		logger.Warn("failed to tear down outdated machine during rolling replacement",
-			zap.String("machineRequestSet", setID), zap.String("requestID", victimID), zap.Error(err))
+	for _, victim := range outdated[:toRemove] {
+		victimID := victim.req.Metadata().ID()
 
+		logger.Info("rolling replacement: deprovisioning outdated machine after replacement is ready",
+			zap.String("machineRequestSet", setID),
+			zap.String("requestID", victimID),
+			zap.Int32("vmid", victim.machine.TypedSpec().Value.Vmid),
+		)
+
+		if err := teardownOutdatedMachine(ctx, st, victim); err != nil {
+			logger.Warn("failed to tear down outdated machine during rolling replacement",
+				zap.String("machineRequestSet", setID), zap.String("requestID", victimID), zap.Error(err))
+
+			continue
+		}
+
+		removed++
+	}
+
+	if removed == 0 {
 		return
 	}
 
 	var nextTarget *int
-	if len(outdated) > 1 {
+	if len(outdated) > removed {
 		nextTarget = &target.targetSize
 	}
 
 	if err := target.setCount(ctx, st, target.targetSize, nextTarget); err != nil {
-		logger.Warn("failed to restore MachineSet size after tearing down outdated machine",
+		logger.Warn("failed to restore MachineSet size after tearing down outdated machines",
 			zap.String("machineRequestSet", setID), zap.Int("targetSize", target.targetSize), zap.Error(err))
 	}
 }

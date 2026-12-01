@@ -1225,6 +1225,73 @@
           "mapping"
         ]
       }
+    },
+    "rollout": {
+      "type": "object",
+      "title": "Node Rollout",
+      "description": "Controls how updates to this MachineClass or MachineSet replace existing VMs. Can also be overridden per MachineSet via proxmox.omni.siderolabs.io/rollout-* annotations.",
+      "properties": {
+        "strategy": {
+          "type": "string",
+          "title": "Rollout Strategy",
+          "default": "rolling",
+          "description": "rolling: create new nodes before removing old ones; recreate: remove old nodes first, then create new ones; in-place: attempt live VM updates first and fall back to rolling; on-delete: only apply to newly created nodes.",
+          "oneOf": [
+            {
+              "const": "",
+              "title": " "
+            },
+            {
+              "const": "rolling",
+              "title": "rolling"
+            },
+            {
+              "const": "recreate",
+              "title": "recreate"
+            },
+            {
+              "const": "in-place",
+              "title": "in-place"
+            },
+            {
+              "const": "on-delete",
+              "title": "on-delete"
+            }
+          ]
+        },
+        "max_surge": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "title": "Max Surge",
+          "description": "Maximum extra nodes created above the MachineSet count at once during a rolling update. Default is 1 (set 0 with max_unavailable >= 1 to remove before creating).",
+          "allOf": [
+            {
+              "minimum": 0
+            }
+          ]
+        },
+        "max_unavailable": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "title": "Max Unavailable",
+          "description": "Maximum outdated nodes torn down simultaneously. Default is 0 for rolling (zero downtime when max_surge >= 1), or all outdated nodes at once for recreate.",
+          "allOf": [
+            {
+              "minimum": 0
+            }
+          ]
+        },
+        "wait_for_ready": {
+          "type": "boolean",
+          "title": "Wait For Cluster Ready",
+          "default": true,
+          "description": "Wait for newly provisioned nodes to report Ready in Omni before tearing down outdated nodes."
+        }
+      }
     }
   },
   "allOf": [
