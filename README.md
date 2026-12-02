@@ -34,6 +34,7 @@ Read the notes of 5.0.0 before upgrading from 4.x: it turns on rollouts by defau
 
 You need a Proxmox cluster, an Omni **infrastructure provider key**, and connectivity from the provider to both APIs.
 Use a Proxmox API token or a username/password pair, with permission to manage the requested VMs, storage, pools, and optional HA resources.
+See [Proxmox permissions](docs/proxmox-permissions.md) for the recommended role, the `pveum` commands to create it, and which privileges each feature needs.
 
 Create `config.yaml`:
 
