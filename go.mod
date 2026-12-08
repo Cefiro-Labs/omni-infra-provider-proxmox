@@ -1,4 +1,4 @@
-module github.com/siderolabs/omni-infra-provider-proxmox
+module github.com/cefiro-labs/omni-infra-provider-proxmox
 
 go 1.27.4
 

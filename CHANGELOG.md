@@ -1,4 +1,4 @@
-## [Omni Infra Provider Proxmox 5.1.0](https://github.com/Termibg22/omni-infra-provider-proxmox/releases/tag/v5.1.0) (2026-12-01)
+## [Omni Infra Provider Proxmox 5.1.0](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/releases/tag/v5.1.0) (2026-12-01)
 
 Ports upstream v0.4.0 and the configuration change that followed it. No configuration changes are required to upgrade from 5.0.0.
 
@@ -11,7 +11,7 @@ Ports upstream v0.4.0 and the configuration change that followed it. No configur
 
 - Omni client v1.14.1, Talos machinery v1.15.0-beta.1, Go 1.27.4.
 
-## [Omni Infra Provider Proxmox 5.0.0](https://github.com/Termibg22/omni-infra-provider-proxmox/releases/tag/v5.0.0) (2026-12-01)
+## [Omni Infra Provider Proxmox 5.0.0](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/releases/tag/v5.0.0) (2026-12-01)
 
 ### Upgrade notes
 
@@ -34,7 +34,7 @@ Ports upstream v0.4.0 and the configuration change that followed it. No configur
 - Serialize updates and teardown of the same machine and release a reserved VMID when VM creation fails.
 - Explain in the form help that Start at Boot, Ballooning Device and VirtIO RNG show unchecked while defaulting to on, and that `0` for HA restart/relocate limits must be set in YAML.
 
-## [Omni Infra Provider Proxmox 4.1.11](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v4.1.11)
+## [Omni Infra Provider Proxmox 4.1.11](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/tree/v4.1.11)
 
 - Verify the VM identity before starting, updating or destroying it. Check that creation has finished and the VMID is free before completing teardown of an absent VM.
 - Preserve unmanaged devices during updates. Reject slot collisions, disk shrink requests and changes to the storage of existing disks before applying VM changes.
@@ -43,27 +43,27 @@ Ports upstream v0.4.0 and the configuration change that followed it. No configur
 - Fix linked clones, reject ambiguous template names and report invalid hardware settings instead of silently ignoring them. Keep generated Omni credentials out of integration script traces.
 - Upgrade note: an old VM without a verifiable UUID or an interrupted clone from an earlier release may need manual identity verification.
 
-## [Omni Infra Provider Proxmox 4.1.10](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v4.1.10)
+## [Omni Infra Provider Proxmox 4.1.10](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/tree/v4.1.10)
 
 - Fix Secure Boot VMs stopping at the firmware's `Access Denied` screen: create the EFI disk without Proxmox's pre-enrolled keys, allowing the signed Talos ISO to enroll its own keys on first boot.
 - Keep Secure Boot media selection and separate signed/unsigned ISO cache keys. Exercise SDK media resolution, Proxmox download requests and VM creation with a boot disk and an additional disk.
 - Explain Secure Boot, template inheritance and recovery of never-booted VMs in the field help and documentation. Existing EFI/TPM state is not reset automatically.
 
-## [Omni Infra Provider Proxmox 4.1.9](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v4.1.9)
+## [Omni Infra Provider Proxmox 4.1.9](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/tree/v4.1.9)
 
 - Unblock VM destruction when a token can delete VMs but lacks `Datastore.Allocate` to remove the private NoCloud ISO. Perform bounded ISO cleanup separately and report any remaining ISO without blocking VM/disk deletion.
 - Delete VMs with `purge=1` and `destroy-unreferenced-disks=1`, including all VM-owned disks on enabled storages and associated configuration references. Let Proxmox purge replication jobs as part of deletion.
 - Preserve shared installation media and other VMs' images. Add operation/VM context to deletion errors and retain the request and machine state when deletion fails or returns no task.
 - Reproduce the ISO permission failure, verify disk-deletion parameters, and exercise failed deletion and successful retries through the Omni SDK controller. Document the separate VM and ISO cleanup permissions.
 
-## [Omni Infra Provider Proxmox 4.1.8](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v4.1.8)
+## [Omni Infra Provider Proxmox 4.1.8](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/tree/v4.1.8)
 
 - Fix provisioning failing at `recordProviderData` after the VM has started: store applied configuration in the provider's Machine spec, since Omni rejects multiline YAML in annotations.
 - Use the same storage for existing-machine adoption and live updates, preserve the resource owner when writing state, and retain reads of legacy annotations for update validation.
 - Verify recovery from the failed provisioning checkpoint through the Omni SDK controller without creating or restarting VMs. Cover Omni metadata validation, long configurations, explicit false values, protobuf persistence and live-update state writes.
 - Retain the editor keepalive and PCI/USB discovery from previous releases; no Omni changes are required.
 
-## [Omni Infra Provider Proxmox 4.1.7](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v4.1.7)
+## [Omni Infra Provider Proxmox 4.1.7](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/tree/v4.1.7)
 
 - Emit a provider metadata heartbeat every 30 seconds to mitigate idle browser connection closures that reset unsaved Machine Class edits in hosted Omni.
 - Keep the schema and inventory fixed; the heartbeat does not write Machine Classes or modify VMs. Add `--editor-keepalive-interval`, with `0` to disable.
@@ -71,7 +71,7 @@ Ports upstream v0.4.0 and the configuration change that followed it. No configur
 - Reproduce draft loss on a real connection closure and in the full original Omni editor. Verify repeated metadata events preserve unsaved CPU/disk changes, focus and the existing controls.
 - Document the remaining limitation: real outages, manual reloads and session expiry still require draft protection in Omni itself.
 
-## [Omni Infra Provider Proxmox 4.1.6](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v4.1.6)
+## [Omni Infra Provider Proxmox 4.1.6](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/tree/v4.1.6)
 
 - Populate PCI/USB selectors from per-node hardware inventory as well as cluster Resource Mappings; display device names, nodes and addresses.
 - Use stable USB port paths and exclude hubs and incomplete entries. Preserve named mappings when physical inventory is unavailable.
@@ -79,14 +79,14 @@ Ports upstream v0.4.0 and the configuration change that followed it. No configur
 - Remove Resource Affinity from the form while retaining existing YAML data.
 - Verify device discovery through simulated Proxmox APIs and selection, clearing and remounting with the original Omni renderer. Document inventory permissions and Proxmox's root-only direct-passthrough restriction.
 
-## [Omni Infra Provider Proxmox 4.1.5](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v4.1.5)
+## [Omni Infra Provider Proxmox 4.1.5](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/tree/v4.1.5)
 
 - Initialize each new Additional Disk with a 20 GiB size in stock Omni; accept omitted, null and zero sizes as the same backend default.
 - Respect explicitly selected ISO or cleared provisioning mode when a template remains saved; preserve implicit cloning for legacy YAML with no mode.
 - Require a template in clone mode during schema validation and reject changes to the effective mode during live updates.
 - Verify adding/editing multiple disks and switching provisioning modes with the original Omni renderer. Document that conditional field visibility remains unsupported.
 
-## [Omni Infra Provider Proxmox 4.1.4](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v4.1.4)
+## [Omni Infra Provider Proxmox 4.1.4](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/tree/v4.1.4)
 
 - Replace visible CEL storage expressions with the Storage selector; retain compatibility with saved YAML.
 - Remove complete disk/NIC overrides, VM Firewall Options and Storage Replication from the form.
@@ -96,7 +96,7 @@ Ports upstream v0.4.0 and the configuration change that followed it. No configur
 - Report mapping API errors and reject mappings associated only with removed nodes.
 - Add reproducible synthetic-cluster tests using the original Omni renderer.
 
-## [Omni Infra Provider Proxmox 4.1.3](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v4.1.3)
+## [Omni Infra Provider Proxmox 4.1.3](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/tree/v4.1.3)
 
 - Remove workload profiles, network bonds and "legacy format" labels from the form; retain compatibility with previously saved YAML.
 - Add an empty first option to dropdowns so selections can be cleared and saved as an empty string. Remove visible `auto` options.
@@ -107,7 +107,7 @@ Ports upstream v0.4.0 and the configuration change that followed it. No configur
 - Stop requiring a CEL expression for additional disks when direct or inherited storage selection is used.
 - Verify the original Omni 1.13.3 renderer without patches. Document the independent watch-reconnection draft reset and unsupported collapsible sections.
 
-## [Omni Infra Provider Proxmox 4.1.2](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v4.1.2)
+## [Omni Infra Provider Proxmox 4.1.2](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/tree/v4.1.2)
 
 - Restore flat Machine Class fields, existing boot disk/primary NIC controls and all advanced options in unmodified Omni.
 - Avoid Omni 1.13.3 writing NaN/null for absent numeric fields; keep numeric limits in validation subschemas.
@@ -117,7 +117,7 @@ Ports upstream v0.4.0 and the configuration change that followed it. No configur
 - Preserve the last complete schema when node/storage discovery fails.
 - Document hosted Omni limitations: provider schemas cannot add tabs, preselect ignored defaults or preserve browser drafts across page reloads.
 
-## [Omni Infra Provider Proxmox 4.1.1](https://github.com/Termibg22/omni-infra-provider-proxmox/tree/v4.1.1) (2026-11-16)
+## [Omni Infra Provider Proxmox 4.1.1](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/tree/v4.1.1) (2026-11-16)
 
 ### Usability
 
@@ -138,14 +138,14 @@ Ports upstream v0.4.0 and the configuration change that followed it. No configur
 - Run tests with the race detector, static analysis, and both Linux architecture builds before publishing containers.
 - Publish main builds as `edge`; stable version tags update `latest`.
 
-## [Omni Infra Provider Proxmox 4.1.0](https://github.com/Termibg22/omni-infra-provider-proxmox/releases/tag/v4.1.0) (2026-11-16)
+## [Omni Infra Provider Proxmox 4.1.0](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/releases/tag/v4.1.0) (2026-11-16)
 
 - Group the Machine Class form into 10 Proxmox-style sections (General, OS & Provisioning, System & Hardware, CPU & Memory, Disks, Network, HA, Replication, Firewall, Passthrough). The grouped YAML is flattened by the provider, so flat classes keep working.
 - Show the boot disk and data disks as one disk list.
 - Stop `got null, want integer` warnings on optional number fields and use explicit `auto` / `none` dropdown options.
 - Superseded: 4.1.1 to 4.1.5 went back to flat fields for compatibility with unmodified Omni. Grouped YAML is still accepted.
 
-## [Omni Infra Provider Proxmox 4.0.0](https://github.com/Termibg22/omni-infra-provider-proxmox/releases/tag/v4.0.0) (2026-11-16)
+## [Omni Infra Provider Proxmox 4.0.0](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/releases/tag/v4.0.0) (2026-11-16)
 
 First release of this fork, based on upstream v0.3.0.
 
@@ -153,7 +153,7 @@ First release of this fork, based on upstream v0.3.0.
 - Add node groups (`nodeGroups`) and VMID ranges (`minVMID` / `maxVMID`, `min_vmid` / `max_vmid`), template cloning, full hardware and firmware settings, a `disks` list with IOPS/MB/s limits and Talos volume mounts, NICs with static IPs, IP pools and bonds, HA rules, ZFS replication and VM firewall options.
 - Apply Machine Class changes to existing VMs every 30 seconds (`--machineset-sync-interval`).
 - Give up and delete a VM that fails to start 5 times, report the error of failed Proxmox tasks, and report provider health to Omni.
-- Publish multi-arch images to `ghcr.io/termibg22/omni-infra-provider-proxmox`.
+- Publish multi-arch images to `ghcr.io/cefiro-labs/omni-infra-provider-proxmox`.
 
 # Upstream releases
 

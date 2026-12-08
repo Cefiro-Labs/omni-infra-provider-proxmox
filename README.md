@@ -23,11 +23,11 @@ This fork keeps that behaviour available and adds:
 | Placement | Placement strategies | Plus node groups, node pinning, VMID ranges and storage checks on every candidate node |
 | Availability | Proxmox HA | Plus HA node affinity and limits, ZFS storage replication, VM firewall and security groups, `Sys.Console` pre-check |
 | Lifecycle safety | | VM identity (UUID) checks before updates and deletion, unmanaged devices preserved, full purge of VM disks on deletion |
-| Images | | Multi-arch (`amd64`, `arm64`) images on `ghcr.io/termibg22`, with `X.Y.Z`, `X.Y`, `X` and `latest` tags |
+| Images | | Multi-arch (`amd64`, `arm64`) images on `ghcr.io/cefiro-labs`, with `X.Y.Z`, `X.Y`, `X` and `latest` tags |
 
 It is a drop-in replacement: the default provider ID is still `proxmox`, and Machine Classes written for upstream (`disk_size`, `storage_selector`, `network_bridge`, `additional_disks`, `additional_nics`, `pci_devices`, `usb_devices`, …) keep working.
 
-Releases and upgrade notes are on the [releases page](https://github.com/Termibg22/omni-infra-provider-proxmox/releases) and in [CHANGELOG.md](CHANGELOG.md).
+Releases and upgrade notes are on the [releases page](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/releases) and in [CHANGELOG.md](CHANGELOG.md).
 Read the notes of 5.0.0 before upgrading from 4.x: it turns on rollouts by default.
 
 ## Run the provider
@@ -78,7 +78,7 @@ Despite its historical name, `OMNI_SERVICE_ACCOUNT_KEY` must contain an **infras
 docker run -d --name omni-proxmox --restart unless-stopped \
   --mount type=bind,source="$(pwd)/config.yaml",target=/config.yaml,readonly \
   -e OMNI_ENDPOINT -e OMNI_SERVICE_ACCOUNT_KEY \
-  ghcr.io/termibg22/omni-infra-provider-proxmox:v5.1.0 \
+  ghcr.io/cefiro-labs/omni-infra-provider-proxmox:v5.1.0 \
   --config-file /config.yaml
 ```
 
@@ -375,7 +375,6 @@ See `hack/test/integration.sh` for the production-factory alternative and teardo
 
 Issues and pull requests are welcome; see [AI_POLICY.md](AI_POLICY.md) for how AI-assisted contributions are handled.
 Changes that also make sense upstream are best proposed to [siderolabs/omni-infra-provider-proxmox](https://github.com/siderolabs/omni-infra-provider-proxmox) as well.
-The Go module path is still `github.com/siderolabs/omni-infra-provider-proxmox` to keep porting upstream changes simple.
 
 ## License
 

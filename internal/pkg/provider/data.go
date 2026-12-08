@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/ha"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/ha"
 )
 
 // ReplicationConfig configures a Proxmox ZFS/storage replication job (/cluster/replication) for the VM.

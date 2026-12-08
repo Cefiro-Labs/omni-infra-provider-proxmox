@@ -28,7 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
 
 // TestUEFIProvisioningMatchesTalosMedia ensures that fixing EFI key enrollment

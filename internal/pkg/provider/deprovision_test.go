@@ -27,8 +27,8 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/meta"
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/meta"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
 
 const deprovisionTestUUID = "d00dcafe-11aa-45c7-b0a6-123456789abc"

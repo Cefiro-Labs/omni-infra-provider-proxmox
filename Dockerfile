@@ -97,7 +97,7 @@ FROM tools AS proto-compile
 COPY --from=proto-specs / /
 RUN protoc -I/api --go_out=paths=source_relative:/api --go-grpc_out=paths=source_relative:/api --go-vtproto_out=paths=source_relative:/api --go-vtproto_opt=features=marshal+unmarshal+size+equal+clone /api/specs/specs.proto
 RUN rm /api/specs/specs.proto
-RUN goimports -w -local github.com/siderolabs/omni-infra-provider-proxmox /api
+RUN goimports -w -local github.com/cefiro-labs/omni-infra-provider-proxmox /api
 RUN gofumpt -w /api
 
 # runs gofumpt
@@ -197,6 +197,6 @@ ARG TARGETARCH
 COPY --from=omni-infra-provider-proxmox omni-infra-provider-proxmox-linux-${TARGETARCH} /omni-infra-provider-proxmox
 COPY --from=image-fhs / /
 COPY --from=image-ca-certificates / /
-LABEL org.opencontainers.image.source=https://github.com/Termibg22/omni-infra-provider-proxmox
+LABEL org.opencontainers.image.source=https://github.com/Cefiro-Labs/omni-infra-provider-proxmox
 ENTRYPOINT ["/omni-infra-provider-proxmox"]
 

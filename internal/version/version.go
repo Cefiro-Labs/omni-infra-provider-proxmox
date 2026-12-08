@@ -30,8 +30,8 @@ var (
 			panic("cannot read build info, something is very wrong")
 		}
 
-		// Check if siderolabs project
-		if strings.HasPrefix(info.Path, "github.com/siderolabs/") {
+		// Check if Cefiro-Labs project
+		if strings.HasPrefix(info.Path, "github.com/cefiro-labs/") {
 			return info.Path[strings.LastIndex(info.Path, "/")+1:]
 		}
 

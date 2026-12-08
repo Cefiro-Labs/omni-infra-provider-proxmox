@@ -25,10 +25,10 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/config"
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider"
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/meta"
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/version"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/config"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/meta"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/version"
 )
 
 //go:embed data/schema.json

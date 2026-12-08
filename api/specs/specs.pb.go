@@ -193,7 +193,7 @@ const file_specs_specs_proto_rawDesc = "" +
 	"\rha_registered\x18\r \x01(\bR\fhaRegistered\x12%\n" +
 	"\x0estart_attempts\x18\x0e \x01(\x05R\rstartAttempts\x12\x18\n" +
 	"\afailure\x18\x0f \x01(\tR\afailure\x122\n" +
-	"\x15applied_provider_data\x18\x10 \x01(\tR\x13appliedProviderDataB=Z;github.com/siderolabs/omni-infra-provider-proxmox/api/specsb\x06proto3"
+	"\x15applied_provider_data\x18\x10 \x01(\tR\x13appliedProviderDataB>Z<github.com/cefiro-labs/omni-infra-provider-proxmox/api/specsb\x06proto3"
 
 var (
 	file_specs_specs_proto_rawDescOnce sync.Once

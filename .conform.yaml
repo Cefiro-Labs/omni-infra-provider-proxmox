@@ -9,7 +9,7 @@ policies:
       gpg:
         required: true
         identity:
-          gitHubOrganization: siderolabs
+          gitHubOrganization: Cefiro-Labs
       spellcheck:
         locale: US
       maximumOfOneCommit: false

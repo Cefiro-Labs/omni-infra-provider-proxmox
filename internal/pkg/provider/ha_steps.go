@@ -11,7 +11,7 @@ import (
 	"github.com/siderolabs/omni/client/pkg/infra/provision"
 	"go.uber.org/zap"
 
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
 
 func (p *Provisioner) registerHAStep(ctx context.Context, _ *zap.Logger, pctx provision.Context[*resources.Machine]) error {

@@ -12,8 +12,8 @@ import (
 	"github.com/cosi-project/runtime/pkg/resource/typed"
 	"github.com/siderolabs/omni/client/pkg/infra"
 
-	"github.com/siderolabs/omni-infra-provider-proxmox/api/specs"
-	providermeta "github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/meta"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/api/specs"
+	providermeta "github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/meta"
 )
 
 // NewMachine creates new Machine.

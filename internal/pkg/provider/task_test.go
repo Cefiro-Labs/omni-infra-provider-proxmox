@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider"
 )
 
 func TestTaskFailure(t *testing.T) {

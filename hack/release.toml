@@ -2,7 +2,7 @@
 commit = "HEAD"
 
 project_name = "Omni Infra Provider Proxmox"
-github_repo = "siderolabs/omni-infra-provider-proxmox"
+github_repo = "Cefiro-Labs/omni-infra-provider-proxmox"
 match_deps = "^github.com/(siderolabs/[a-zA-Z0-9-]+)$"
 
 previous = "v0.2.0"

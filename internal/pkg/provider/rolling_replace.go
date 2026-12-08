@@ -24,7 +24,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
 
 // rolloutStates separates the two Omni identities a rollout needs.

@@ -15,7 +15,7 @@ import (
 	"github.com/luthermonson/go-proxmox"
 	"go.uber.org/zap"
 
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
 
 var errVMAbsent = errors.New("VM does not exist in the cluster")

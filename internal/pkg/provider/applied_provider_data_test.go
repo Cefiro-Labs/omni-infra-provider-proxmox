@@ -30,9 +30,9 @@ import (
 	"go.yaml.in/yaml/v4"
 	"google.golang.org/protobuf/proto"
 
-	providerspecs "github.com/siderolabs/omni-infra-provider-proxmox/api/specs"
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/meta"
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
+	providerspecs "github.com/cefiro-labs/omni-infra-provider-proxmox/api/specs"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/meta"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
 
 func TestRecordProviderDataMeetsOmniMetadataRules(t *testing.T) {

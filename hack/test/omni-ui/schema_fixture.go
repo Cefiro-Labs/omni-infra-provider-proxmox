@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider"
 )
 
 func main() {

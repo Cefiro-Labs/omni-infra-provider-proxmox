@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/config"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/config"
 )
 
 var volumeNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)

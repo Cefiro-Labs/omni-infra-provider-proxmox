@@ -28,10 +28,10 @@ import (
 	"go.uber.org/zap"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/siderolabs/omni-infra-provider-proxmox/api/specs"
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/config"
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/ha"
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/api/specs"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/config"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/ha"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
 
 const (

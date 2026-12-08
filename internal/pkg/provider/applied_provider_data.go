@@ -7,7 +7,7 @@ package provider
 import (
 	"strings"
 
-	"github.com/siderolabs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
 
 // Older providers stored raw YAML here. Keep reading it for live-update safety,
