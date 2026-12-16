@@ -78,7 +78,7 @@ Despite its historical name, `OMNI_SERVICE_ACCOUNT_KEY` must contain an **infras
 docker run -d --name omni-proxmox --restart unless-stopped \
   --mount type=bind,source="$(pwd)/config.yaml",target=/config.yaml,readonly \
   -e OMNI_ENDPOINT -e OMNI_SERVICE_ACCOUNT_KEY \
-  ghcr.io/cefiro-labs/omni-infra-provider-proxmox:v5.1.0 \
+  ghcr.io/cefiro-labs/omni-infra-provider-proxmox:v5.2.0 \
   --config-file /config.yaml
 ```
 
@@ -89,14 +89,14 @@ Each release is published under several tags:
 
 | Tag | Points to |
 | --- | --- |
-| `v5.1.0`, `5.1.0` | Exactly that release |
-| `5.1` | The newest `5.1.x` patch release |
+| `v5.2.0`, `5.2.0` | Exactly that release |
+| `5.2` | The newest `5.2.x` patch release |
 | `5` | The newest `5.x` release |
 | `latest` | The newest stable release |
 | `edge` | The newest build of `main` (not a release) |
 | `main-<sha>` | One build of `main` |
 
-Pin a full version in production; `5.1` picks up patch releases on the next pull.
+Pin a full version in production; `5.2` picks up patch releases on the next pull.
 
 ### Operations
 
