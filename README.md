@@ -98,6 +98,29 @@ Each release is published under several tags:
 
 Pin a full version in production; `5.1` picks up patch releases on the next pull.
 
+### Operations
+
+The provider serves `/healthz`, `/readyz` and Prometheus `/metrics` on port `8081`, with a ready-made [Grafana dashboard and alert rules](deploy/observability).
+A lease in Omni makes sure only one instance with the same `--id` works at a time; extra instances wait as hot standbys and take over within about 45 seconds.
+Optional features, all off or report-only by default, are configured in the same `config.yaml`:
+
+```yaml
+capacity:
+  mode: prefer              # warn (default) | prefer | enforce: free-memory check when placing VMs
+cleanup:
+  interval: 1h              # report unused Talos ISOs and orphan VMs
+  deleteStaleISOs: false
+  deleteOrphanVMs: false
+autoReplace:
+  interval: 1m              # restart stopped VMs, replace machines whose VM keeps failing or disappeared
+security:
+  allowedExtensions: [siderolabs/intel-ucode]
+  verifyISOChecksums: true  # pin and verify the SHA-256 of every Talos ISO
+```
+
+Images are signed with cosign and ship an SBOM and provenance attestation.
+See [Operating the provider](docs/operations.md) for every setting, the metrics, and how to verify an image.
+
 ## Create a Machine Class
 
 In Omni, create an **Auto Provision** Machine Class and select the Proxmox provider.
@@ -206,6 +229,10 @@ Save the class before reloading, or edit an exported manifest locally with `omni
 | `--omni-rollout-service-account-key` | `OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY` | Omni service account key with the **Operator** role, required for rollouts (see below) |
 | `--id` | `proxmox` | Infrastructure provider ID |
 | `--config-file` | optional | Proxmox connection settings; empty settings are read from `PROXMOX_*` env vars |
+| `--health-listen-address` | `:8081` (`HEALTH_LISTEN_ADDR`) | Address for `/healthz`, `/readyz` and `/metrics`; empty disables |
+| `--singleton-enabled` | `true` (`PROVIDER_SINGLETON_ENABLED`) | Hold a lease so only one instance per provider ID works; others wait as standby |
+| `--singleton-refresh-interval` | `15s` | Lease heartbeat interval |
+| `--singleton-stale-after` | `45s` | Heartbeat age after which a standby takes over |
 
 ### Rolling out Machine Class / MachineSet changes
 
@@ -240,6 +267,13 @@ This also applies after a partial update if Proxmox attached a device but the pr
 Check the named slot and its volume ID or hardware identity in Proxmox.
 Revert the conflicting request or arrange a vacant slot after preserving the existing device and its data; the provider will not assume ownership or delete it to retry.
 
+### Autoscaling (experimental)
+
+The `autoscaler` subcommand serves the Kubernetes Cluster Autoscaler external-gRPC API for one Omni cluster.
+It grows worker MachineSets whose Machine Class carries the `proxmox.omni.siderolabs.io/autoscale-min` and `autoscale-max` annotations, after checking Proxmox free memory, and pauses a MachineSet while a rolling rollout holds it.
+It is scale-up only and needs an Operator key; the provider itself is unchanged when the subcommand is not used.
+See [docs/autoscaler.md](docs/autoscaler.md) and the Helm chart in [deploy/helm/omni-autoscaler](deploy/helm/omni-autoscaler).
+
 ## Advanced examples
 
 The following snippets are **provider data**, not complete Machine Class manifests.
@@ -263,6 +297,21 @@ disks:
 A data disk's `volume_name` creates a Talos `UserVolumeConfig` mounted at `/var/mnt/<name>`, matching that disk's serial.
 Names use lowercase letters, digits and hyphens; names producing the same serial are rejected.
 Set firmware, HA, disk tuning and Talos extensions explicitly. The QEMU guest-agent extension is always included.
+
+### Longhorn nodes and pinned node addresses
+
+```yaml
+workload_profile: longhorn
+disks:
+  - storage: local-lvm
+    size: 40
+  - storage: nvme-pool
+    size: 500
+advertised_subnets: [10.10.0.0/24]
+```
+
+The `longhorn` profile applies the `storage-node` disk tuning, adds the `iscsi-tools` and `util-linux-tools` extensions, loads `iscsi_tcp`, bind-mounts `/var/mnt/longhorn` to `/var/lib/longhorn` for the kubelet, and names the first data disk's Talos volume `longhorn`. It needs a data disk.
+`advertised_subnets` makes the kubelet pick its node IP from these CIDRs and, on control planes, etcd advertise only addresses in them; use it when VMs have more than one network.
 
 ### Static addresses and pools
 
@@ -379,3 +428,4 @@ Changes that also make sense upstream are best proposed to [siderolabs/omni-infr
 ## License
 
 [Mozilla Public License 2.0](LICENSE), like upstream.
+Some files contain code derived from [bearbinary/omni-infra-provider-truenas](https://github.com/bearbinary/omni-infra-provider-truenas) (MIT License, Copyright (c) Bear Binary); their headers say so.

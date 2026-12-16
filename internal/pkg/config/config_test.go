@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -176,4 +177,82 @@ func TestLoadMissingFile(t *testing.T) {
 
 	_, err := config.Load(filepath.Join(t.TempDir(), "missing.yaml"))
 	require.ErrorContains(t, err, "failed to read Proxmox config file")
+}
+
+func TestLoadFeatureSections(t *testing.T) {
+	clearEnv(t)
+
+	path := writeConfig(t, `proxmox:
+  url: https://pve:8006/api2/json
+  tokenID: omni@pve!provider
+  tokenSecret: secret
+capacity:
+  mode: enforce
+  memoryOvercommitRatio: 1.5
+cleanup:
+  interval: 1h
+  orphanGracePeriod: 45m
+  isoMinAge: 48h
+  deleteStaleISOs: true
+autoReplace:
+  interval: 2m
+  maxRecoveries: -1
+security:
+  allowedExtensions: ["siderolabs/*"]
+  verifyISOChecksums: true
+`)
+
+	cfg, err := config.Load(path)
+	require.NoError(t, err)
+
+	assert.Equal(t, "enforce", cfg.Capacity.Mode)
+	assert.InDelta(t, 1.5, cfg.Capacity.MemoryOvercommitRatio, 0)
+	assert.Equal(t, time.Hour, cfg.Cleanup.Interval)
+	assert.Equal(t, 45*time.Minute, cfg.Cleanup.OrphanGracePeriod)
+	assert.Equal(t, 48*time.Hour, cfg.Cleanup.ISOMinAge)
+	assert.True(t, cfg.Cleanup.DeleteStaleISOs)
+	assert.False(t, cfg.Cleanup.DeleteOrphanVMs)
+	assert.Equal(t, 2*time.Minute, cfg.AutoReplace.Interval)
+	assert.Equal(t, -1, cfg.AutoReplace.MaxRecoveries)
+	assert.Equal(t, []string{"siderolabs/*"}, cfg.Security.AllowedExtensions)
+	assert.True(t, cfg.Security.VerifyISOChecksums)
+}
+
+func TestFeatureDefaultsChangeNothing(t *testing.T) {
+	clearEnv(t)
+
+	cfg, err := config.Load(writeConfig(t, `proxmox:
+  url: https://pve:8006/api2/json
+  tokenID: omni@pve!provider
+  tokenSecret: secret
+`))
+	require.NoError(t, err)
+
+	assert.Equal(t, config.Capacity{}, cfg.Capacity)
+	assert.Equal(t, config.Cleanup{}, cfg.Cleanup)
+	assert.Equal(t, config.AutoReplace{}, cfg.AutoReplace)
+	assert.Equal(t, config.Security{}, cfg.Security)
+}
+
+func TestLoadRejectsInvalidFeatureSettings(t *testing.T) {
+	for name, section := range map[string]string{
+		"capacity mode":   "capacity:\n  mode: strict\n",
+		"negative ratio":  "capacity:\n  memoryOvercommitRatio: -1\n",
+		"short cleanup":   "cleanup:\n  interval: 10s\n",
+		"negative grace":  "cleanup:\n  interval: 1h\n  orphanGracePeriod: -1m\n",
+		"short recovery":  "autoReplace:\n  interval: 1s\n",
+		"bad duration":    "cleanup:\n  interval: soon\n",
+		"unknown setting": "cleanup:\n  deleteEverything: true\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			clearEnv(t)
+
+			_, err := config.Load(writeConfig(t, `proxmox:
+  url: https://pve:8006/api2/json
+  tokenID: omni@pve!provider
+  tokenSecret: secret
+`+section))
+			require.Error(t, err)
+		})
+	}
 }

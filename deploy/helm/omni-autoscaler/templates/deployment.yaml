@@ -1,0 +1,129 @@
+{{/*
+Two containers in one pod: the provider image in `autoscaler` mode serving the
+externalgrpc API on :8086, and the upstream cluster-autoscaler dialing it on localhost.
+Recreate strategy so two autoscalers never overlap during an upgrade.
+Adapted from the omni-autoscaler chart of bearbinary/omni-infra-provider-truenas (MIT).
+*/}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "omni-autoscaler.fullname" . }}
+  labels:
+    {{- include "omni-autoscaler.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "omni-autoscaler.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "omni-autoscaler.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "omni-autoscaler.serviceAccountName" . }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: autoscaler
+          image: {{ include "omni-autoscaler.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            # Without the subcommand the image runs the provider itself.
+            - autoscaler
+            - --cluster={{ required "cluster.name is required: the Omni cluster this autoscaler manages" .Values.cluster.name }}
+            - --listen-address=127.0.0.1:8086
+            - --omni-api-endpoint={{ required "omni.endpoint is required" .Values.omni.endpoint }}
+            - --provider-id={{ required "providerID is required" .Values.providerID }}
+            - --insecure-skip-verify={{ .Values.omni.insecureSkipVerify }}
+            - --capacity-gate={{ .Values.capacityGate.enabled }}
+            {{- if .Values.capacityGate.enabled }}
+            - --config-file=/config/config.yaml
+            {{- end }}
+            - --health-listen-address=:8081
+          ports:
+            - name: http-metrics
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http-metrics
+            periodSeconds: 20
+          env:
+            - name: OMNI_AUTOSCALER_SERVICE_ACCOUNT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.omni.existingSecret | default (printf "%s-omni" (include "omni-autoscaler.fullname" .)) }}
+                  key: OMNI_AUTOSCALER_SERVICE_ACCOUNT_KEY
+          {{- if .Values.capacityGate.enabled }}
+          volumeMounts:
+            - name: proxmox-config
+              mountPath: /config
+              readOnly: true
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources.autoscaler | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop:
+                - ALL
+        - name: cluster-autoscaler
+          image: "{{ .Values.clusterAutoscaler.image.repository }}:{{ .Values.clusterAutoscaler.image.tag }}"
+          imagePullPolicy: {{ .Values.clusterAutoscaler.image.pullPolicy }}
+          command:
+            - /cluster-autoscaler
+          args:
+            - --v={{ .Values.clusterAutoscaler.v }}
+            - --cloud-provider=externalgrpc
+            - --cloud-config=/etc/cluster-autoscaler/config.yaml
+            - --scale-down-enabled={{ .Values.clusterAutoscaler.scaleDownEnabled }}
+            {{- range .Values.clusterAutoscaler.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          volumeMounts:
+            - name: ca-config
+              mountPath: /etc/cluster-autoscaler
+              readOnly: true
+          resources:
+            {{- toYaml .Values.resources.clusterAutoscaler | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: ca-config
+          configMap:
+            name: {{ include "omni-autoscaler.fullname" . }}-ca-config
+        {{- if .Values.capacityGate.enabled }}
+        - name: proxmox-config
+          secret:
+            secretName: {{ .Values.proxmox.existingSecret | default (printf "%s-proxmox" (include "omni-autoscaler.fullname" .)) }}
+        {{- end }}

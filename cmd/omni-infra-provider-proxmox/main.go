@@ -10,10 +10,13 @@ import (
 	"crypto/tls"
 	_ "embed"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -26,8 +29,10 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/config"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/observability"
 	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider"
 	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/meta"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/singleton"
 	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/version"
 )
 
@@ -76,6 +81,18 @@ var rootCmd = &cobra.Command{
 			return err
 		}
 
+		capacityMode, err := provider.ParseCapacityMode(proxmoxConfig.Capacity.Mode)
+		if err != nil {
+			return err
+		}
+
+		// Canceled when the singleton lease is lost, so every worker stops together.
+		ctx, cancel := context.WithCancelCause(cmd.Context())
+		defer cancel(nil)
+
+		metrics := observability.NewMetrics()
+		metrics.ProviderInfo.WithLabelValues(version.Tag, meta.ProviderID).Set(1)
+
 		clientOptions := []client.Option{client.WithInsecureSkipTLSVerify(cfg.insecureSkipVerify)}
 		if cfg.serviceAccountKey != "" {
 			clientOptions = append(clientOptions, client.WithServiceAccount(cfg.serviceAccountKey))
@@ -109,7 +126,7 @@ var rootCmd = &cobra.Command{
 
 		httpClient := &http.Client{
 			Timeout:   time.Second * 30,
-			Transport: transport,
+			Transport: metrics.InstrumentRoundTripper(transport),
 		}
 
 		opts = append(opts, proxmox.WithHTTPClient(httpClient))
@@ -127,7 +144,7 @@ var rootCmd = &cobra.Command{
 		}
 
 		activeSchema := baseSchema
-		clusterOpts := provider.DiscoverClusterOptions(cmd.Context(), proxmoxClient, logger, proxmoxConfig.Proxmox.NodeGroups)
+		clusterOpts := provider.DiscoverClusterOptions(ctx, proxmoxClient, logger, proxmoxConfig.Proxmox.NodeGroups)
 
 		if dynamicSchema, schemaErr := provider.BuildDynamicSchema(baseSchema, clusterOpts); schemaErr != nil {
 			logger.Warn("failed to build dynamic schema from Proxmox cluster, falling back to static schema", zap.Error(schemaErr))
@@ -140,6 +157,13 @@ var rootCmd = &cobra.Command{
 			provider.WithMachineState(omniClient.Omni().State()),
 			provider.WithDefaultVMIDRange(proxmoxConfig.Proxmox.MinVMID, proxmoxConfig.Proxmox.MaxVMID),
 			provider.WithCustomNodeGroups(proxmoxConfig.Proxmox.NodeGroups),
+			provider.WithMetrics(metrics),
+			provider.WithCapacityPolicy(provider.CapacityPolicy{
+				Mode:                  capacityMode,
+				MemoryOvercommitRatio: proxmoxConfig.Capacity.MemoryOvercommitRatio,
+			}),
+			provider.WithAllowedExtensions(proxmoxConfig.Security.AllowedExtensions),
+			provider.WithISOChecksumVerification(proxmoxConfig.Security.VerifyISOChecksums),
 		)
 
 		ip, err := infra.NewProvider(meta.ProviderID, provisioner, infra.ProviderConfig{
@@ -152,6 +176,77 @@ var rootCmd = &cobra.Command{
 			return fmt.Errorf("failed to create infra provider: %w", err)
 		}
 
+		healthCheck := func(ctx context.Context) error {
+			_, versionErr := proxmoxClient.Version(ctx)
+
+			return versionErr
+		}
+
+		var lease *singleton.Lease
+
+		if cfg.singletonEnabled {
+			lease, err = singleton.New(omniClient.Omni().State(), singleton.Config{
+				ProviderID:      meta.ProviderID,
+				RefreshInterval: cfg.singletonRefreshInterval,
+				StaleAfter:      cfg.singletonStaleAfter,
+			}, logger)
+			if err != nil {
+				return fmt.Errorf("invalid singleton lease settings: %w", err)
+			}
+		}
+
+		var leaseHeld atomic.Bool
+
+		// Readiness: Proxmox answers and this instance is the active one (not a standby).
+		readyCheck := func(ctx context.Context) error {
+			if lease != nil && !leaseHeld.Load() {
+				return errors.New("waiting for the singleton lease (another instance is active)")
+			}
+
+			return healthCheck(ctx)
+		}
+
+		if cfg.healthListenAddress != "" {
+			healthServer := observability.NewServer(readyCheck, metrics, logger)
+
+			go func() {
+				// A busy port must not take the provider down: log it and keep provisioning.
+				if serveErr := healthServer.Run(ctx, cfg.healthListenAddress); serveErr != nil {
+					logger.Error("health and metrics endpoint stopped", zap.String("addr", cfg.healthListenAddress), zap.Error(serveErr))
+				}
+			}()
+		}
+
+		if lease != nil {
+			err = lease.AcquireWait(ctx, func(*singleton.LeaseHeldError) { metrics.SingletonLeaseHeld.Set(0) })
+			if err != nil {
+				return fmt.Errorf("failed to acquire singleton lease: %w", err)
+			}
+
+			leaseHeld.Store(true)
+
+			defer func() {
+				releaseCtx, cancelRelease := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancelRelease()
+
+				lease.Release(releaseCtx)
+			}()
+
+			go func() {
+				if runErr := lease.Run(ctx); runErr != nil {
+					leaseHeld.Store(false)
+					metrics.SingletonLeaseHeld.Set(0)
+					cancel(fmt.Errorf("singleton lease lost: %w", runErr))
+				}
+			}()
+
+			logger.Info("acquired singleton lease", zap.String("instance_id", lease.InstanceID()), zap.Uint64("epoch", lease.Epoch()))
+		} else {
+			logger.Warn("singleton lease disabled: make sure only one instance runs with this provider ID")
+		}
+
+		metrics.SingletonLeaseHeld.Set(1)
+
 		logger.Info("starting infra provider")
 
 		// Publish topology once at startup. Updating a live editor's schema can
@@ -160,7 +255,7 @@ var rootCmd = &cobra.Command{
 			logger.Info("schema-refresh-interval is ignored; restart the provider to refresh dropdown choices")
 		}
 
-		stopEditorKeepalive := provider.StartEditorKeepalive(cmd.Context(), omniClient.Omni().State(), logger, meta.ProviderID, cfg.editorKeepaliveInterval)
+		stopEditorKeepalive := provider.StartEditorKeepalive(ctx, omniClient.Omni().State(), logger, meta.ProviderID, cfg.editorKeepaliveInterval)
 		defer stopEditorKeepalive()
 
 		if cfg.editorKeepaliveInterval > 0 {
@@ -190,7 +285,7 @@ var rootCmd = &cobra.Command{
 		}
 
 		// Periodically reconcile MachineSet / MachineClass updates onto already-provisioned VMs.
-		provider.StartMachineSetUpdater(cmd.Context(), provider.MachineSetUpdaterConfig{
+		provider.StartMachineSetUpdater(ctx, provider.MachineSetUpdaterConfig{
 			Provisioner:   provisioner,
 			State:         omniClient.Omni().State(),
 			ClusterState:  clusterState,
@@ -202,14 +297,30 @@ var rootCmd = &cobra.Command{
 			Interval:      cfg.machineSetSyncInterval,
 		})
 
-		healthCheck := func(ctx context.Context) error {
-			_, err := proxmoxClient.Version(ctx)
+		stopCleanup := provisioner.StartCleanup(ctx, omniClient.Omni().State(), logger, provider.CleanupConfig{
+			Interval:          proxmoxConfig.Cleanup.Interval,
+			OrphanGracePeriod: proxmoxConfig.Cleanup.OrphanGracePeriod,
+			ISOMinAge:         proxmoxConfig.Cleanup.ISOMinAge,
+			DeleteStaleISOs:   proxmoxConfig.Cleanup.DeleteStaleISOs,
+			DeleteOrphanVMs:   proxmoxConfig.Cleanup.DeleteOrphanVMs,
+		})
+		defer stopCleanup()
 
-			return err
+		stopAutoReplace := provisioner.StartAutoReplace(ctx, provider.AutoReplaceStates{
+			Provider: omniClient.Omni().State(),
+			Cluster:  clusterState,
+		}, logger, provider.AutoReplaceConfig{
+			Interval:      proxmoxConfig.AutoReplace.Interval,
+			MaxRecoveries: proxmoxConfig.AutoReplace.MaxRecoveries,
+		})
+		defer stopAutoReplace()
+
+		if proxmoxConfig.AutoReplace.Interval > 0 && clusterState == nil {
+			logger.Warn("autoReplace can restart stopped VMs but cannot replace machines without --omni-rollout-service-account-key")
 		}
 
-		return ip.Run(
-			cmd.Context(),
+		runErr := ip.Run(
+			ctx,
 			logger,
 			infra.WithOmniEndpoint(cfg.omniAPIEndpoint),
 			infra.WithClientOptions(clientOptions...),
@@ -217,6 +328,12 @@ var rootCmd = &cobra.Command{
 			infra.WithVersion(version.Tag),
 			infra.WithHealthCheckFunc(healthCheck),
 		)
+
+		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+			return cause
+		}
+
+		return runErr
 	},
 }
 
@@ -227,12 +344,16 @@ var cfg struct {
 	providerName             string
 	providerDescription      string
 	configFile               string
+	healthListenAddress      string
 	schemaMode               string
 	machineSetUpdateStrategy string
 	schemaRefreshInterval    time.Duration
 	editorKeepaliveInterval  time.Duration
 	machineSetSyncInterval   time.Duration
+	singletonRefreshInterval time.Duration
+	singletonStaleAfter      time.Duration
 	insecureSkipVerify       bool
+	singletonEnabled         bool
 }
 
 func main() {
@@ -266,7 +387,41 @@ func init() {
 
 	rootCmd.Flags().StringVar(&cfg.schemaMode, "schema-mode", "basic", "compatibility setting: basic and advanced both use the same VM form")
 
+	rootCmd.Flags().StringVar(&cfg.healthListenAddress, "health-listen-address", envOr("HEALTH_LISTEN_ADDR", ":8081"),
+		"address serving /healthz, /readyz and /metrics (empty disables); defaults to HEALTH_LISTEN_ADDR")
+	rootCmd.Flags().BoolVar(&cfg.singletonEnabled, "singleton-enabled", envBool("PROVIDER_SINGLETON_ENABLED", true),
+		"hold a lease in Omni so only one instance with this provider ID works at a time; others wait as standby (PROVIDER_SINGLETON_ENABLED)")
+	rootCmd.Flags().DurationVar(&cfg.singletonRefreshInterval, "singleton-refresh-interval", singleton.DefaultRefreshInterval, "how often the singleton lease heartbeat is renewed")
+	rootCmd.Flags().DurationVar(&cfg.singletonStaleAfter, "singleton-stale-after", singleton.DefaultStaleAfter,
+		"heartbeat age after which a standby takes over the lease (at least twice the refresh interval)")
+
 	// Read everything into this config file
 	rootCmd.Flags().StringVar(&cfg.configFile, "config-file", "",
 		"Proxmox provider config; connection settings it leaves empty are read from the PROXMOX_* env vars, so it is optional when those are set.")
+}
+
+// envOr returns the environment variable's value, or def when it is not set.
+func envOr(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+
+	return def
+}
+
+// envBool parses a boolean environment variable, falling back to def when it is unset or invalid.
+func envBool(key string, def bool) bool {
+	v, ok := os.LookupEnv(key)
+	if !ok {
+		return def
+	}
+
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ignoring invalid %s=%q: %v\n", key, v, err)
+
+		return def
+	}
+
+	return b
 }

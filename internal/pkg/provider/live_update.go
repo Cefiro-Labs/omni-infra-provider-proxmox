@@ -159,7 +159,7 @@ func creationOnlyFields(d Data) map[string]any {
 	return map[string]any{
 		"firmware":           []any{cmp.Or(d.Bios, "seabios"), d.SecureBoot, d.TPM, cmp.Or(d.MachineType, "pc"), cmp.Or(d.SCSIHW, "virtio-scsi-single"), d.SerialConsole, d.Hugepages, balloonEnabled, d.NUMA},
 		"installation media": []any{d.ProvisioningMode, d.IsTemplateClone(), d.TemplateVMID, d.Architecture, extensions, d.ExtraKernelArgs},
-		"guest networking":   []any{guestNICs, d.Bonds, d.DNSServers, d.DNSSearchDomains},
+		"guest networking":   []any{guestNICs, d.Bonds, d.DNSServers, d.DNSSearchDomains, d.AdvertisedSubnets},
 		"Talos volumes":      volumes,
 	}
 }

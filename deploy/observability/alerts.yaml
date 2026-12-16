@@ -1,0 +1,91 @@
+# Prometheus alerting rules for omni-infra-provider-proxmox.
+# Load as a rule file, or wrap the `groups` list in a PrometheusRule (prometheus-operator).
+# Scrape the provider's --health-listen-address (default :8081, path /metrics).
+groups:
+  - name: omni-proxmox-provider
+    rules:
+      - alert: OmniProxmoxProviderDown
+        expr: absent(up{job="omni-proxmox-provider"} == 1)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: The Proxmox infra provider is not being scraped
+          description: No healthy target for job omni-proxmox-provider for 5 minutes. New machines will not be provisioned.
+
+      - alert: OmniProxmoxNoActiveInstance
+        expr: max(omni_proxmox_singleton_lease_held) < 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: No provider instance holds the singleton lease
+          description: Every running instance is waiting as standby; nothing is provisioning. Check the lease annotations on the InfraProviderStatus.
+
+      - alert: OmniProxmoxProxmoxAPIErrors
+        expr: |
+          sum(rate(omni_proxmox_proxmox_api_requests_total{code=~"error|5.."}[10m]))
+            / clamp_min(sum(rate(omni_proxmox_proxmox_api_requests_total[10m])), 1e-9) > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 20% of Proxmox API requests fail
+          description: The provider gets transport errors or 5xx answers from the Proxmox API.
+
+      - alert: OmniProxmoxProxmoxPermissionErrors
+        expr: sum(increase(omni_proxmox_proxmox_api_requests_total{code=~"401|403"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Proxmox rejected provider requests as unauthorized
+          description: Check the token or role; see docs/proxmox-permissions.md.
+
+      - alert: OmniProxmoxReadinessFailing
+        expr: increase(omni_proxmox_health_check_failures_total[10m]) > 5
+        labels:
+          severity: warning
+        annotations:
+          summary: The provider readiness check keeps failing
+          description: Proxmox is unreachable from the provider, or this instance lost the lease.
+
+      - alert: OmniProxmoxProvisionErrors
+        expr: sum by (step, category) (increase(omni_proxmox_provision_errors_total[30m])) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Provision step {{ $labels.step }} keeps failing ({{ $labels.category }})'
+          description: Machines are stuck provisioning. The category points at the cause (host_oom, capacity, permission, storage, image...).
+
+      - alert: OmniProxmoxHostOutOfMemory
+        expr: sum(increase(omni_proxmox_provision_errors_total{category=~"host_oom|capacity"}[30m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Proxmox nodes are short of memory for new VMs
+          description: VMs failed to start or be placed because no node has enough free memory. Add capacity or lower the class memory.
+
+      - alert: OmniProxmoxDeprovisionErrors
+        expr: sum(increase(omni_proxmox_deprovisions_total{result="error"}[30m])) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: VMs fail to be deleted
+          description: Deprovisioning keeps failing; VMs and disks may be left behind.
+
+      - alert: OmniProxmoxCleanupCandidates
+        expr: max by (kind) (omni_proxmox_cleanup_candidates) > 0
+        for: 6h
+        labels:
+          severity: info
+        annotations:
+          summary: 'Unused {{ $labels.kind }} resources found on Proxmox'
+          description: The cleanup loop reports leftovers. They are only deleted when cleanup.deleteStaleISOs / deleteOrphanVMs are enabled.
+
+      - alert: OmniProxmoxAutoReplacements
+        expr: sum(increase(omni_proxmox_auto_replacements_total[1h])) > 2
+        labels:
+          severity: warning
+        annotations:
+          summary: The provider keeps replacing broken machines
+          description: Several VMs stayed stopped or disappeared in the last hour. Look for a failing Proxmox node or storage.

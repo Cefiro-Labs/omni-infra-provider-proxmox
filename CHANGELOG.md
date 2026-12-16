@@ -1,3 +1,32 @@
+## Unreleased
+
+No configuration changes are required to upgrade: every new feature is off, report-only or permissive by default.
+
+### Upgrade notes
+
+- New VMs get an extra Proxmox tag, `omni-provider.<provider id>`, which identifies VMs this provider owns. Existing VMs keep their tags.
+- The provider now listens on `:8081` for `/healthz`, `/readyz` and `/metrics`. Set `--health-listen-address ""` to turn it off.
+- Only one instance per provider ID works at a time. A second instance now waits as standby instead of provisioning in parallel; `--singleton-enabled=false` restores the old behaviour.
+
+### Features
+
+- Health, readiness and Prometheus metrics endpoints, with a Grafana dashboard and alert rules in `deploy/observability`.
+- Singleton lease in Omni with automatic standby takeover.
+- Free-memory check when placing VMs (`capacity.mode`: `warn`, `prefer`, `enforce`; optional `memoryOvercommitRatio`), and a clear error when a node is out of memory to start a VM.
+- Periodic report, and optional deletion, of unused Talos ISOs and orphan VMs (`cleanup`).
+- Automatic restart of stopped VMs and replacement of machines whose VM keeps failing or disappeared (`autoReplace`).
+- `advertised_subnets` provider data pins the kubelet node IP and, on control planes, etcd advertised addresses.
+- `longhorn` workload profile.
+- Talos extension allowlist and ISO SHA-256 pinning (`security`); container images are now signed with cosign and ship an SBOM and provenance.
+- Experimental `autoscaler` subcommand implementing the Cluster Autoscaler external-gRPC API (scale-up only), with a Helm chart. See `docs/autoscaler.md`.
+
+Several of these features are adapted from bearbinary/omni-infra-provider-truenas (MIT License).
+
+### Fixes
+
+- Scaling a machine pool down (for example to 0) no longer gets undone when a rolling replacement had left its `rolling-replace-target-size` annotation on the MachineSet: the provider used to set the count back to the rollout's size, so the machines were never removed. A size change made by someone else now ends the rollout and is kept. The provider also records the count it set (`rolling-replace-expected-size`) to tell the two apart.
+- No rollout strategy replaces machines while Omni is scaling the set down; `recreate` could previously delete MachineRequests of nodes Omni was still draining.
+
 ## [Omni Infra Provider Proxmox 5.1.0](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/releases/tag/v5.1.0) (2026-12-01)
 
 Ports upstream v0.4.0 and the configuration change that followed it. No configuration changes are required to upgrade from 5.0.0.

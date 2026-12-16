@@ -1,0 +1,94 @@
+# EXPERIMENTAL — omni-autoscaler values. See docs/autoscaler.md.
+#
+# Deploy one release per Omni cluster, into that workload cluster. The pod runs:
+#   - autoscaler: the provider image in `autoscaler` subcommand mode (gRPC on :8086)
+#   - cluster-autoscaler: the upstream sidecar, using the externalgrpc cloud provider
+#     to dial the autoscaler on localhost.
+#
+# Required:
+#   - cluster.name                the Omni cluster to manage
+#   - omni.endpoint               https://<account>.omni.siderolabs.io
+#   - omni.serviceAccountKey      Omni service account key with the Operator role
+#   - proxmox.*                   Proxmox access for the capacity gate, or capacityGate.enabled=false
+
+cluster:
+  name: ""
+
+omni:
+  endpoint: ""
+  # Operator-role key (omnictl serviceaccount create --role=Operator ...). It reads MachineSets,
+  # MachineClasses, MachineSetNodes and ClusterMachineIdentities, and updates MachineSet machine counts.
+  serviceAccountKey: ""
+  # Use an existing Secret instead; it must hold the key under OMNI_AUTOSCALER_SERVICE_ACCOUNT_KEY.
+  existingSecret: ""
+  insecureSkipVerify: false
+
+# The infra provider ID the autoscaled MachineClasses target (the provider's --id).
+providerID: proxmox
+
+capacityGate:
+  # Check Proxmox free memory before each scale-up. Needs Proxmox read access (Sys.Audit on /nodes).
+  enabled: true
+
+# Proxmox access for the capacity gate, rendered into a config.yaml Secret mounted at /config/config.yaml.
+# Same format as the provider config; nodeGroups are used by the autoscale-node-group annotation.
+proxmox:
+  # Use an existing Secret holding a provider config file under the key config.yaml instead.
+  existingSecret: ""
+  url: ""
+  tokenID: ""
+  tokenSecret: ""
+  insecureSkipVerify: false
+  nodeGroups: {}
+  #  rack-a: [pve1, pve2]
+
+image:
+  repository: ghcr.io/cefiro-labs/omni-infra-provider-proxmox
+  tag: ""                          # Defaults to Chart.appVersion
+  pullPolicy: IfNotPresent
+
+clusterAutoscaler:
+  image:
+    repository: registry.k8s.io/autoscaling/cluster-autoscaler
+    tag: "v1.31.0"
+    pullPolicy: IfNotPresent
+  # Scale-down is not supported: the gRPC server refuses it. Keep this false.
+  scaleDownEnabled: false
+  extraArgs: []
+  v: 4
+
+# Keep at 1. Writes use optimistic concurrency, so a second replica cannot corrupt state,
+# but it only duplicates API traffic.
+replicas: 1
+
+resources:
+  autoscaler:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+  clusterAutoscaler:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# cluster-autoscaler watches nodes and pods, so this ServiceAccount needs the upstream
+# cluster-autoscaler ClusterRole bound to it (see docs/autoscaler.md); the chart does not create RBAC.
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podLabels: {}
+podAnnotations: {}
+nameOverride: ""
+fullnameOverride: ""
