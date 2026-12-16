@@ -1,6 +1,6 @@
-## Unreleased
+## [Omni Infra Provider Proxmox 5.2.0](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/releases/tag/v5.2.0) (2026-12-16)
 
-No configuration changes are required to upgrade: every new feature is off, report-only or permissive by default.
+Adds health checks and metrics, a singleton lease, capacity checks, cleanup, automatic recovery, supply-chain checks and an experimental autoscaler, and fixes scaling a machine pool down. No configuration changes are required to upgrade from 5.1.0: every new feature is off, report-only or permissive by default.
 
 ### Upgrade notes
 
