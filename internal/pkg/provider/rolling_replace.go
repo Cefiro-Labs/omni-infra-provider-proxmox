@@ -84,6 +84,9 @@ const (
 	MachineSetUpdateStrategyOnDelete MachineSetUpdateStrategy = "on-delete"
 
 	rollingReplaceTargetSizeAnnotation = "proxmox.omni.siderolabs.io/rolling-replace-target-size"
+	// rollingReplaceExpectedSizeAnnotation records the machine count the provider itself set during
+	// a rolling replacement. Any other count means someone else resized the set meanwhile.
+	rollingReplaceExpectedSizeAnnotation = "proxmox.omni.siderolabs.io/rolling-replace-expected-size"
 
 	// MachineSet / MachineRequestSet annotation overrides for node rollout behavior.
 	rolloutStrategyAnnotation        = "proxmox.omni.siderolabs.io/rollout-strategy"
@@ -334,6 +337,62 @@ type setReplacementTarget struct {
 	currentCount      int
 	targetSize        int
 	hasTarget         bool
+	// resizedByOthers is set when the machine count is not the one the provider set during its
+	// rolling replacement: the user (or another tool) resized the set, which wins over the rollout.
+	resizedByOthers bool
+}
+
+// detectExternalResize marks a rollout whose MachineSet was resized by someone else.
+func (t *setReplacementTarget) detectExternalResize(md *resource.Metadata) {
+	if !t.hasTarget {
+		return
+	}
+
+	if raw, ok := md.Annotations().Get(rollingReplaceExpectedSizeAnnotation); ok {
+		if expected, err := strconv.Atoi(raw); err == nil {
+			t.resizedByOthers = t.currentCount != expected
+
+			return
+		}
+	}
+
+	// Rollouts started before the expected size was recorded: the provider only ever sets the
+	// count to the target size or above it (surge), so a smaller count was set by someone else.
+	t.resizedByOthers = t.currentCount < t.targetSize
+}
+
+// abandon drops the rollout annotations without touching the machine count.
+func (t *setReplacementTarget) abandon(ctx context.Context, st state.State) error {
+	clearAnnotations := func(md *resource.Metadata) {
+		md.Annotations().Delete(rollingReplaceTargetSizeAnnotation)
+		md.Annotations().Delete(rollingReplaceExpectedSizeAnnotation)
+	}
+
+	var err error
+
+	if t.machineSet != nil {
+		_, err = safe.StateUpdateWithConflicts(ctx, st, t.machineSet.Metadata(), func(ms *omni.MachineSet) error {
+			clearAnnotations(ms.Metadata())
+
+			return nil
+		}, state.WithUpdateOwner(t.machineSet.Metadata().Owner()))
+	} else if t.machineRequestSet != nil {
+		_, err = safe.StateUpdateWithConflicts(ctx, st, t.machineRequestSet.Metadata(), func(mrs *omni.MachineRequestSet) error {
+			clearAnnotations(mrs.Metadata())
+
+			return nil
+		}, state.WithUpdateOwner(t.machineRequestSet.Metadata().Owner()))
+	}
+
+	if err != nil {
+		return err
+	}
+
+	t.hasTarget = false
+	t.targetSize = t.currentCount
+	t.resizedByOthers = false
+
+	return nil
 }
 
 func (t *setReplacementTarget) setCount(ctx context.Context, st state.State, newCount int, saveTarget *int) error {
@@ -348,8 +407,10 @@ func (t *setReplacementTarget) setCount(ctx context.Context, st state.State, new
 
 			if saveTarget != nil {
 				ms.Metadata().Annotations().Set(rollingReplaceTargetSizeAnnotation, strconv.Itoa(*saveTarget))
+				ms.Metadata().Annotations().Set(rollingReplaceExpectedSizeAnnotation, strconv.Itoa(newCount))
 			} else {
 				ms.Metadata().Annotations().Delete(rollingReplaceTargetSizeAnnotation)
+				ms.Metadata().Annotations().Delete(rollingReplaceExpectedSizeAnnotation)
 			}
 
 			return nil
@@ -364,8 +425,10 @@ func (t *setReplacementTarget) setCount(ctx context.Context, st state.State, new
 
 			if saveTarget != nil {
 				mrs.Metadata().Annotations().Set(rollingReplaceTargetSizeAnnotation, strconv.Itoa(*saveTarget))
+				mrs.Metadata().Annotations().Set(rollingReplaceExpectedSizeAnnotation, strconv.Itoa(newCount))
 			} else {
 				mrs.Metadata().Annotations().Delete(rollingReplaceTargetSizeAnnotation)
+				mrs.Metadata().Annotations().Delete(rollingReplaceExpectedSizeAnnotation)
 			}
 
 			return nil
@@ -420,6 +483,7 @@ func findReplacementTarget(ctx context.Context, st state.State, setID string, re
 					currentCount:      int(alloc.MachineCount),
 				}
 				target.targetSize, target.hasTarget = readTargetSizeAnnotation(ms.Metadata(), target.currentCount)
+				target.detectExternalResize(ms.Metadata())
 
 				return target, nil
 			}
@@ -432,6 +496,7 @@ func findReplacementTarget(ctx context.Context, st state.State, setID string, re
 			currentCount:      int(mrs.TypedSpec().Value.MachineCount),
 		}
 		target.targetSize, target.hasTarget = readTargetSizeAnnotation(mrs.Metadata(), target.currentCount)
+		target.detectExternalResize(mrs.Metadata())
 
 		return target, nil
 	}
@@ -537,6 +602,22 @@ func reconcileMachineRequestSet(
 		adoptLegacySetMachines(ctx, sts.provider, logger, reqs)
 
 		return
+	}
+
+	if target.resizedByOthers {
+		// Restoring the rollout's size would undo the user's scale up or down (a scale to 0 would
+		// never finish). Give up the rollout; outdated machines are handled again from the new size.
+		logger.Info("machine set was resized during a rolling replacement; abandoning the rollout and keeping the new size",
+			zap.String("machineRequestSet", setID),
+			zap.Int("machineCount", target.currentCount),
+			zap.Int("rolloutTargetSize", target.targetSize),
+		)
+
+		if err := target.abandon(ctx, sts.cluster); err != nil {
+			logger.Warn("failed to clear rollout annotations", zap.String("machineRequestSet", setID), zap.Error(err))
+
+			return
+		}
 	}
 
 	sampleDesired, _ := resolveSetDesiredProviderData(ctx, sts.cluster, target, reqs[0])
@@ -708,6 +789,20 @@ func reconcileMachineRequestSetWithPolicy(
 				zap.String("strategy", string(policy.strategy)),
 				zap.Int("outdatedCount", len(outdated)),
 				zap.Int("upToDateCount", len(upToDate)),
+			)
+		}
+
+		return
+	}
+
+	// More machines than requested: Omni is scaling the set down and picks which nodes go.
+	// Replacing machines now would fight it, or delete requests whose nodes are still draining.
+	if len(outdated)+len(upToDate) > target.currentCount {
+		if len(outdated) > 0 {
+			logger.Info("rollout waiting for the machine set scale down to finish",
+				zap.String("machineRequestSet", setID),
+				zap.Int("machineCount", target.currentCount),
+				zap.Int("machines", len(outdated)+len(upToDate)),
 			)
 		}
 
