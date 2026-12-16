@@ -204,26 +204,28 @@ type Data struct {
 	Tags              []string         `yaml:"tags,omitempty"`
 	DNSServers        []string         `yaml:"dns_servers,omitempty"`
 	DNSSearchDomains  []string         `yaml:"dns_search_domains,omitempty"`
-	SecurityGroups    []string         `yaml:"security_groups,omitempty"`
-	TalosExtensions   []string         `yaml:"talos_extensions,omitempty"`
-	ExtraKernelArgs   []string         `yaml:"extra_kernel_args,omitempty"`
-	Vlan              uint64           `yaml:"vlan,omitempty"`
-	Memory            uint64           `yaml:"memory"`
-	CPULimit          float64          `yaml:"cpu_limit,omitempty"`
-	Sockets           int              `yaml:"sockets"`
-	DiskSize          int              `yaml:"disk_size,omitempty"`
-	Cores             int              `yaml:"cores"`
-	CPUUnits          int              `yaml:"cpu_units,omitempty"`
-	MinVMID           int              `yaml:"min_vmid,omitempty"`
-	MaxVMID           int              `yaml:"max_vmid,omitempty"`
-	DiskIOThread      bool             `yaml:"disk_iothread,omitempty"`
-	NUMA              bool             `yaml:"numa,omitempty"`
-	DiskDiscard       bool             `yaml:"disk_discard,omitempty"`
-	DiskSSD           bool             `yaml:"disk_ssd,omitempty"`
-	SecureBoot        bool             `yaml:"secure_boot,omitempty"`
-	TPM               bool             `yaml:"tpm,omitempty"`
-	Protection        bool             `yaml:"protection,omitempty"`
-	SerialConsole     bool             `yaml:"serial_console,omitempty"`
+	// AdvertisedSubnets pins the node IP Kubernetes (and, on control planes, etcd) uses to these CIDRs.
+	AdvertisedSubnets []string `yaml:"advertised_subnets,omitempty"`
+	SecurityGroups    []string `yaml:"security_groups,omitempty"`
+	TalosExtensions   []string `yaml:"talos_extensions,omitempty"`
+	ExtraKernelArgs   []string `yaml:"extra_kernel_args,omitempty"`
+	Vlan              uint64   `yaml:"vlan,omitempty"`
+	Memory            uint64   `yaml:"memory"`
+	CPULimit          float64  `yaml:"cpu_limit,omitempty"`
+	Sockets           int      `yaml:"sockets"`
+	DiskSize          int      `yaml:"disk_size,omitempty"`
+	Cores             int      `yaml:"cores"`
+	CPUUnits          int      `yaml:"cpu_units,omitempty"`
+	MinVMID           int      `yaml:"min_vmid,omitempty"`
+	MaxVMID           int      `yaml:"max_vmid,omitempty"`
+	DiskIOThread      bool     `yaml:"disk_iothread,omitempty"`
+	NUMA              bool     `yaml:"numa,omitempty"`
+	DiskDiscard       bool     `yaml:"disk_discard,omitempty"`
+	DiskSSD           bool     `yaml:"disk_ssd,omitempty"`
+	SecureBoot        bool     `yaml:"secure_boot,omitempty"`
+	TPM               bool     `yaml:"tpm,omitempty"`
+	Protection        bool     `yaml:"protection,omitempty"`
+	SerialConsole     bool     `yaml:"serial_console,omitempty"`
 	normalized        bool
 	haDisabled        bool
 }
@@ -473,7 +475,7 @@ func (d *Data) ApplyWorkloadProfile() {
 				ResourceAffinity: "negative",
 			}
 		}
-	case "storage-node":
+	case "storage-node", workloadProfileLonghorn:
 		d.SCSIHW = cmp.Or(d.SCSIHW, "virtio-scsi-single")
 		d.DiskCache = cmp.Or(d.DiskCache, "none")
 
@@ -529,7 +531,7 @@ func (d *Data) EffectiveExtensions() []string {
 	exts := []string{"siderolabs/qemu-guest-agent"}
 
 	switch d.WorkloadProfile {
-	case "storage-node":
+	case "storage-node", workloadProfileLonghorn:
 		exts = append(exts, "siderolabs/iscsi-tools", "siderolabs/util-linux-tools")
 	case "gpu-ai-worker":
 		exts = append(exts, "siderolabs/nonfree-kmod-nvidia-production", "siderolabs/nvidia-container-toolkit-production")
@@ -705,7 +707,7 @@ func (d *Data) EffectiveDisks() []Disk {
 				disk.StorageSelector = d.StorageSelector
 			}
 
-			if d.WorkloadProfile == "storage-node" {
+			if d.storageProfile() {
 				disk.Cache = cmp.Or(disk.Cache, disk.DiskCache, d.DiskCache)
 
 				disk.AIO = cmp.Or(disk.AIO, disk.DiskAIO, d.DiskAIO)
@@ -759,7 +761,7 @@ func (d *Data) EffectiveDisks() []Disk {
 			AIO:             add.DiskAIO,
 		}
 
-		if d.WorkloadProfile == "storage-node" {
+		if d.storageProfile() {
 			disk.Cache = cmp.Or(disk.Cache, d.DiskCache)
 			disk.AIO = cmp.Or(disk.AIO, d.DiskAIO)
 			if !d.isExplicit("disk_ssd") {
@@ -778,7 +780,40 @@ func (d *Data) EffectiveDisks() []Disk {
 		disks = append(disks, disk)
 	}
 
+	if d.WorkloadProfile == workloadProfileLonghorn {
+		assignLonghornVolume(disks)
+	}
+
 	return disks
+}
+
+const (
+	workloadProfileLonghorn = "longhorn"
+	// LonghornVolumeName is the Talos user volume Longhorn stores replicas on, mounted at /var/mnt/longhorn.
+	LonghornVolumeName = "longhorn"
+)
+
+// storageProfile reports whether the workload profile tunes disks for storage workloads.
+func (d *Data) storageProfile() bool {
+	return d.WorkloadProfile == "storage-node" || d.WorkloadProfile == workloadProfileLonghorn
+}
+
+// assignLonghornVolume names the first data disk without a Talos volume "longhorn",
+// unless a data disk already carries that name. The boot disk (index 0) is never used.
+func assignLonghornVolume(disks []Disk) {
+	for i := 1; i < len(disks); i++ {
+		if strings.TrimSpace(disks[i].VolumeName) == LonghornVolumeName {
+			return
+		}
+	}
+
+	for i := 1; i < len(disks); i++ {
+		if strings.TrimSpace(disks[i].VolumeName) == "" {
+			disks[i].VolumeName = LonghornVolumeName
+
+			return
+		}
+	}
 }
 
 // EffectiveNICs resolves the complete ordered list of VM network interfaces by merging

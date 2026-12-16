@@ -102,6 +102,31 @@ func (s *scheduler) pick(nodes []nodeStatus, set, requestID string, memory uint6
 	return picked
 }
 
+// pendingMemory returns, per node, the memory reserved by other in-flight
+// placements whose VM does not exist yet. VMs that exist are already reflected
+// in the node's reported memory (or committed memory), so they are skipped.
+func (s *scheduler) pendingMemory(requestID string, materialized map[string]struct{}) map[string]uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.now()
+	pending := map[string]uint64{}
+
+	for id, r := range s.reservations {
+		if id == requestID || now.Sub(r.at) > s.ttl {
+			continue
+		}
+
+		if _, done := materialized[id]; done {
+			continue
+		}
+
+		pending[r.node] += r.memory
+	}
+
+	return pending
+}
+
 // release drops a request's reservation when its VM is deprovisioned, so a node
 // removed before the VM materializes doesn't strand ledger data until the TTL.
 func (s *scheduler) release(requestID string) {

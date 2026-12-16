@@ -829,6 +829,14 @@
         "type": "string"
       }
     },
+    "advertised_subnets": {
+      "type": "array",
+      "title": "Advertised Subnets",
+      "description": "CIDRs the node IP must come from, for VMs with more than one NIC (e.g. 192.168.10.0/24). Pins the kubelet node IP on every machine and etcd on control planes. Leave empty for single-NIC VMs.",
+      "items": {
+        "type": "string"
+      }
+    },
     "_section_system": {
       "type": "object",
       "title": "System and Firmware",

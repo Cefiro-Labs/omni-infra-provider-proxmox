@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -1026,4 +1027,113 @@ func sanitizeVolumeSerial(volName string) string {
 	}
 
 	return out
+}
+
+// parseAdvertisedSubnets validates the advertised_subnets CIDRs, ignoring blank entries.
+func parseAdvertisedSubnets(raw []string) ([]string, error) {
+	subnets := make([]string, 0, len(raw))
+
+	for _, s := range raw {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+
+		prefix, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, fmt.Errorf("advertised_subnets: %q is not a valid CIDR: %w", s, err)
+		}
+
+		subnets = append(subnets, prefix.Masked().String())
+	}
+
+	return subnets, nil
+}
+
+// isControlPlaneRequestSet reports whether a MachineRequestSet belongs to a control-plane
+// MachineSet. Omni names those "<cluster>-control-planes". Unknown or missing sets count as
+// workers: etcd settings on a worker fail Talos validation and the machine never boots,
+// while a control plane without them only loses the etcd pinning.
+func isControlPlaneRequestSet(setID string) bool {
+	return strings.HasSuffix(setID, "-control-planes")
+}
+
+// advertisedSubnetsConfigPatch pins the kubelet node IP (and etcd on control planes) to the
+// advertised subnets, so multi-NIC VMs do not register the address of an arbitrary interface.
+func advertisedSubnetsConfigPatch(requestID string, subnets []string, controlPlane bool) (string, []byte, bool) {
+	if len(subnets) == 0 {
+		return "", nil, false
+	}
+
+	patch := map[string]any{
+		"machine": map[string]any{
+			"kubelet": map[string]any{
+				"nodeIP": map[string]any{"validSubnets": subnets},
+			},
+		},
+	}
+
+	if controlPlane {
+		patch["cluster"] = map[string]any{
+			"etcd": map[string]any{"advertisedSubnets": subnets},
+		}
+	}
+
+	patchYAML, err := yaml.Marshal(patch)
+	if err != nil {
+		return "", nil, false
+	}
+
+	return fmt.Sprintf("900-proxmox-subnets-%s", requestID), patchYAML, true
+}
+
+// longhornConfigPatch prepares a node for Longhorn: the iSCSI initiator module, the
+// /var/mnt/longhorn user volume bound to /var/lib/longhorn (where Longhorn writes replicas;
+// without the bind they would land on the ephemeral system disk), and the
+// vm.overcommit_memory setting Longhorn requires.
+func longhornConfigPatch(requestID string) (string, []byte) {
+	return fmt.Sprintf("900-proxmox-longhorn-%s", requestID), []byte(`machine:
+  kernel:
+    modules:
+      - name: iscsi_tcp
+  kubelet:
+    extraMounts:
+      - destination: /var/lib/longhorn
+        type: bind
+        source: /var/mnt/longhorn
+        options:
+          - bind
+          - rshared
+          - rw
+  sysctls:
+    vm.overcommit_memory: "1"
+`)
+}
+
+// applyClusterRoleConfigPatches creates the advertised-subnets and Longhorn patches.
+func applyClusterRoleConfigPatches(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine], data Data) error {
+	subnets, err := parseAdvertisedSubnets(data.AdvertisedSubnets)
+	if err != nil {
+		return err
+	}
+
+	setID, _ := pctx.GetMachineRequestSetID()
+	controlPlane := isControlPlaneRequestSet(setID)
+
+	if name, patchYAML, ok := advertisedSubnetsConfigPatch(pctx.GetRequestID(), subnets, controlPlane); ok {
+		if err = pctx.CreateConfigPatch(ctx, name, patchYAML); err != nil {
+			return fmt.Errorf("failed to create advertised subnets config patch: %w", err)
+		}
+
+		logger.Info("applied advertised subnets config patch", zap.Strings("subnets", subnets), zap.Bool("control_plane", controlPlane))
+	}
+
+	if data.WorkloadProfile == workloadProfileLonghorn {
+		name, patchYAML := longhornConfigPatch(pctx.GetRequestID())
+		if err = pctx.CreateConfigPatch(ctx, name, patchYAML); err != nil {
+			return fmt.Errorf("failed to create Longhorn config patch: %w", err)
+		}
+	}
+
+	return nil
 }

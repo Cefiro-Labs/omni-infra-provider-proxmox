@@ -180,27 +180,34 @@ func TestBuildTagsOption(t *testing.T) {
 		expectedOk        bool
 	}{
 		{
-			name:       "No user tags, no request set",
-			expectedOk: false,
+			name:          "No user tags, no request set: ownership tag only",
+			expectedValue: "omni-provider.proxmox",
+			expectedOk:    true,
 		},
 		{
 			name:              "Request set only",
 			machineRequestSet: talosWorkers,
-			expectedValue:     "machine-request.talos-workers",
+			expectedValue:     "machine-request.talos-workers;omni-provider.proxmox",
 			expectedOk:        true,
 		},
 		{
 			name:          "User tags only",
 			userTags:      []string{"talos-node", "prod"},
-			expectedValue: "talos-node;prod",
+			expectedValue: "talos-node;prod;omni-provider.proxmox",
 			expectedOk:    true,
 		},
 		{
-			name:              "User tags first, internal tag last",
+			name:              "User tags first, internal tags last",
 			userTags:          []string{"talos-node", "prod"},
 			machineRequestSet: talosWorkers,
-			expectedValue:     "talos-node;prod;machine-request.talos-workers",
+			expectedValue:     "talos-node;prod;machine-request.talos-workers;omni-provider.proxmox",
 			expectedOk:        true,
+		},
+		{
+			name:          "Ownership tag is not duplicated",
+			userTags:      []string{"omni-provider.proxmox"},
+			expectedValue: "omni-provider.proxmox",
+			expectedOk:    true,
 		},
 	}
 

@@ -8,9 +8,11 @@ package config
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
+	"time"
 
 	"go.yaml.in/yaml/v4"
 )
@@ -28,7 +30,51 @@ const (
 
 // Config describes Proxmox provider configuration.
 type Config struct {
-	Proxmox Proxmox `yaml:"proxmox"`
+	Capacity    Capacity    `yaml:"capacity,omitempty"`
+	Security    Security    `yaml:"security,omitempty"`
+	Proxmox     Proxmox     `yaml:"proxmox"`
+	Cleanup     Cleanup     `yaml:"cleanup,omitempty"`
+	AutoReplace AutoReplace `yaml:"autoReplace,omitempty"`
+}
+
+// Capacity configures the memory check done when a VM is placed on a node.
+type Capacity struct {
+	// Mode is warn (default: log only), prefer (skip nodes without enough free memory
+	// while another node has room) or enforce (refuse to place the VM).
+	Mode string `yaml:"mode,omitempty"`
+	// MemoryOvercommitRatio limits the memory configured on running VMs plus the new VM
+	// to this multiple of a node's physical memory. 0 disables the check.
+	MemoryOvercommitRatio float64 `yaml:"memoryOvercommitRatio,omitempty"`
+}
+
+// Cleanup configures the periodic search for unused Talos ISOs and orphan VMs.
+// Without the delete flags, the provider only reports what it finds.
+type Cleanup struct {
+	// Interval between passes; 0 (default) disables cleanup.
+	Interval time.Duration `yaml:"interval,omitempty"`
+	// OrphanGracePeriod is how long a VM must stay without a MachineRequest before it is reported or deleted (default 30m).
+	OrphanGracePeriod time.Duration `yaml:"orphanGracePeriod,omitempty"`
+	// ISOMinAge protects ISOs downloaded recently (default 24h).
+	ISOMinAge       time.Duration `yaml:"isoMinAge,omitempty"`
+	DeleteStaleISOs bool          `yaml:"deleteStaleISOs,omitempty"`
+	DeleteOrphanVMs bool          `yaml:"deleteOrphanVMs,omitempty"`
+}
+
+// AutoReplace configures the recovery of provisioned VMs that stopped or were deleted outside Omni.
+type AutoReplace struct {
+	// Interval between checks; 0 (default) disables recovery.
+	Interval time.Duration `yaml:"interval,omitempty"`
+	// MaxRecoveries is how many times a stopped VM is started again before its machine is
+	// replaced (default 3). A negative value never replaces machines.
+	MaxRecoveries int `yaml:"maxRecoveries,omitempty"`
+}
+
+// Security configures supply-chain checks.
+type Security struct {
+	// AllowedExtensions restricts talos_extensions; entries ending in "*" match by prefix. Empty allows all.
+	AllowedExtensions []string `yaml:"allowedExtensions,omitempty"`
+	// VerifyISOChecksums pins each Talos ISO's SHA-256 on first use and has Proxmox verify every download.
+	VerifyISOChecksums bool `yaml:"verifyISOChecksums,omitempty"`
 }
 
 // Proxmox is the config for accessing Proxmox API.
@@ -135,7 +181,37 @@ func (c Config) Validate() error {
 		return err
 	}
 
-	return ValidateVMIDRange(p.MinVMID, p.MaxVMID)
+	if err := ValidateVMIDRange(p.MinVMID, p.MaxVMID); err != nil {
+		return err
+	}
+
+	return c.validateFeatures()
+}
+
+func (c Config) validateFeatures() error {
+	switch c.Capacity.Mode {
+	case "", "warn", "prefer", "enforce":
+	default:
+		return fmt.Errorf("capacity.mode must be warn, prefer or enforce")
+	}
+
+	if r := c.Capacity.MemoryOvercommitRatio; r < 0 || math.IsNaN(r) || math.IsInf(r, 0) {
+		return fmt.Errorf("capacity.memoryOvercommitRatio must be a finite number >= 0 (0 disables it)")
+	}
+
+	if c.Cleanup.Interval < 0 || c.Cleanup.OrphanGracePeriod < 0 || c.Cleanup.ISOMinAge < 0 || c.AutoReplace.Interval < 0 {
+		return fmt.Errorf("cleanup and autoReplace durations cannot be negative")
+	}
+
+	if c.Cleanup.Interval > 0 && c.Cleanup.Interval < time.Minute {
+		return fmt.Errorf("cleanup.interval must be at least 1m")
+	}
+
+	if c.AutoReplace.Interval > 0 && c.AutoReplace.Interval < 10*time.Second {
+		return fmt.Errorf("autoReplace.interval must be at least 10s")
+	}
+
+	return nil
 }
 
 func (p Proxmox) validateAuthentication() error {

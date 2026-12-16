@@ -46,6 +46,17 @@ func (d *Data) Validate() error {
 		return fmt.Errorf("secure_boot requires bios: ovmf")
 	}
 
+	if _, err := parseAdvertisedSubnets(d.AdvertisedSubnets); err != nil {
+		return err
+	}
+
+	if d.WorkloadProfile == workloadProfileLonghorn {
+		probe := *d
+		if len(probe.EffectiveDisks()) < 2 {
+			return fmt.Errorf("workload_profile longhorn needs a data disk (additional_disks or a second entry in disks) for the %q volume", LonghornVolumeName)
+		}
+	}
+
 	if d.HA != nil {
 		if d.HA.ResourceAffinity != "" && d.HA.ResourceAffinity != "positive" && d.HA.ResourceAffinity != "negative" {
 			return fmt.Errorf("ha.resource_affinity must be positive, negative or none")

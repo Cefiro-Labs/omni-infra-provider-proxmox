@@ -36,6 +36,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # Keyless cosign signing: the GitHub OIDC token proves which workflow built the image.
+      id-token: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -45,6 +47,9 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
 
       - name: Log in to GitHub Container Registry (GHCR)
         uses: docker/login-action@v3
@@ -70,6 +75,7 @@ jobs:
             TAGS="-t ${IMAGE_REPO}:${VERSION_TAG} -t ${IMAGE_REPO}:edge"
           fi
           echo "Image tags:${TAGS}"
+          echo "image_repo=${IMAGE_REPO}" >> "$GITHUB_OUTPUT"
           echo "version_tag=${VERSION_TAG}" >> "$GITHUB_OUTPUT"
           echo "sha_short=${SHA_SHORT}" >> "$GITHUB_OUTPUT"
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
@@ -78,8 +84,9 @@ jobs:
         run: |
           docker buildx build \
             --file=Dockerfile \
-            --provenance=false \
-            --sbom=false \
+            --provenance=mode=max \
+            --sbom=true \
+            --metadata-file=/tmp/build-metadata.json \
             --platform=linux/amd64,linux/arm64 \
             --target=image-omni-infra-provider-proxmox \
             --build-arg=TOOLCHAIN=docker.io/golang:1.27.4-alpine \
@@ -110,3 +117,16 @@ jobs:
             --push \
             ${{ steps.meta.outputs.tags }} \
             .
+
+      - name: Sign the image (keyless, Sigstore)
+        env:
+          IMAGE_REPO: ${{ steps.meta.outputs.image_repo }}
+        run: |
+          DIGEST=$(jq -r '."containerimage.digest"' /tmp/build-metadata.json)
+          if [[ -z "${DIGEST}" || "${DIGEST}" == "null" ]]; then
+            echo "buildx did not report the pushed image digest" >&2
+            exit 1
+          fi
+          # Signing the digest covers every tag that points to it.
+          cosign sign --yes "${IMAGE_REPO}@${DIGEST}"
+          echo "Signed ${IMAGE_REPO}@${DIGEST}" >> "$GITHUB_STEP_SUMMARY"

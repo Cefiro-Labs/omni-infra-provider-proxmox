@@ -1,0 +1,25 @@
+apiVersion: v2
+name: omni-autoscaler
+description: |
+  EXPERIMENTAL — Kubernetes Cluster Autoscaler external-gRPC cloud provider for
+  Omni MachineSets backed by Proxmox VMs, shipped as the `autoscaler` subcommand of
+  omni-infra-provider-proxmox. Scale-up only; per-MachineClass opt-in via the
+  `proxmox.omni.siderolabs.io/autoscale-*` annotations. See docs/autoscaler.md.
+  Adapted from the omni-autoscaler chart of bearbinary/omni-infra-provider-truenas (MIT).
+type: application
+version: 0.1.0
+# appVersion is the provider image tag this chart deploys by default.
+appVersion: "5.1.0"
+home: https://github.com/Cefiro-Labs/omni-infra-provider-proxmox
+sources:
+  - https://github.com/Cefiro-Labs/omni-infra-provider-proxmox
+keywords:
+  - proxmox
+  - omni
+  - talos
+  - autoscaler
+  - cluster-autoscaler
+  - experimental
+annotations:
+  category: Experimental
+  artifacthub.io/prerelease: "true"

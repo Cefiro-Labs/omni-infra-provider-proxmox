@@ -30,6 +30,7 @@ import (
 
 	"github.com/cefiro-labs/omni-infra-provider-proxmox/api/specs"
 	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/config"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/observability"
 	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/ha"
 	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
@@ -66,6 +67,7 @@ func WithDefaultVMIDRange(minVMID, maxVMID int) ProvisionerOption {
 // Provisioner implements Talos Proxmox infra provider.
 type Provisioner struct {
 	ha                    *ha.Manager
+	metrics               *observability.Metrics
 	proxmoxClient         *proxmox.Client
 	scheduler             *scheduler
 	ipAllocator           *ipPoolAllocator
@@ -75,6 +77,11 @@ type Provisioner struct {
 	isoUploadLocks        map[string]*sync.Mutex
 	machineLocks          map[string]*sync.Mutex
 	pendingVMIDs          map[int]time.Time
+	capacity              CapacityPolicy
+	isoUse                isoUseTracker
+	isoSums               isoChecksums
+	allowedExtensions     []string
+	verifyISOChecksums    bool
 	defaultMinVMID        int
 	defaultMaxVMID        int
 	pendingISODownloadsMu sync.Mutex
@@ -122,6 +129,27 @@ func (p *Provisioner) lockMachine(id string) func() {
 	return mu.Unlock
 }
 
+// tryLockMachine takes the machine lock only if nobody holds it.
+func (p *Provisioner) tryLockMachine(id string) (func(), bool) {
+	p.machineLocksMu.Lock()
+	if p.machineLocks == nil {
+		p.machineLocks = make(map[string]*sync.Mutex)
+	}
+
+	mu, ok := p.machineLocks[id]
+	if !ok {
+		mu = &sync.Mutex{}
+		p.machineLocks[id] = mu
+	}
+	p.machineLocksMu.Unlock()
+
+	if !mu.TryLock() {
+		return nil, false
+	}
+
+	return mu.Unlock, true
+}
+
 func (p *Provisioner) lockISOUpload(isoUploadID string) func() {
 	p.pendingISODownloadsMu.Lock()
 	if p.isoUploadLocks == nil {
@@ -142,8 +170,13 @@ func (p *Provisioner) lockISOUpload(isoUploadID string) func() {
 
 // ProvisionSteps implements infra.Provisioner.
 //
-//nolint:gocognit,gocyclo,cyclop,maintidx
+// Each step records its duration and result when the provisioner has metrics.
 func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
+	return observability.InstrumentSteps(p.metrics, p.provisionSteps())
+}
+
+//nolint:gocognit,gocyclo,cyclop,maintidx
+func (p *Provisioner) provisionSteps() []provision.Step[*resources.Machine] {
 	return []provision.Step[*resources.Machine]{
 		provision.NewStep("pickNode", func(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine]) error {
 			if pctx.State.TypedSpec().Value.Node != "" {
@@ -159,6 +192,10 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 			data.ApplyWorkloadProfile()
 
 			if err := data.Validate(); err != nil {
+				return err
+			}
+
+			if err := p.checkExtensions(data.TalosExtensions); err != nil {
 				return err
 			}
 
@@ -195,6 +232,10 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 							return fmt.Errorf("specified node %q is not online (status: %s)", data.Node, node.Status)
 						}
 
+						if capErr := p.checkPinnedNodeCapacity(ctx, logger, node, data); capErr != nil {
+							return capErr
+						}
+
 						pctx.State.TypedSpec().Value.Node = data.Node
 
 						logger.Info("using configured node for the Proxmox VM", zap.String("node", data.Node))
@@ -222,7 +263,10 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 				hasClusterVMs    bool
 			)
 
-			if needClusterVMs {
+			// Besides placement, the prefer/enforce capacity check and the overcommit ratio use
+			// the cluster-wide VM list: existing VMs settle in-flight reservations, and running
+			// VMs make up the committed memory. Only placement needs the per-node fallback.
+			if needClusterVMs || p.capacityNeedsVMs() {
 				cluster := new(proxmox.Cluster).New(p.proxmoxClient)
 				if vmResources, resErr := cluster.Resources(ctx, "vm"); resErr == nil {
 					hasClusterVMs = true
@@ -262,6 +306,8 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 					ns.FreeMem = node.MaxMem - node.Mem
 				}
 
+				ns.MaxMem = node.MaxMem
+
 				if node.MaxMem > 0 {
 					ns.MemoryFree = float64(ns.FreeMem) / float64(node.MaxMem)
 				}
@@ -270,7 +316,7 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 					ns.CPUFree = 1.0 - node.CPU
 				}
 
-				if needClusterVMs {
+				if hasClusterVMs || needClusterVMs {
 					if hasClusterVMs {
 						vmsOnNode := clusterVMsByNode[node.Node]
 						ns.TotalVMs = len(vmsOnNode)
@@ -280,19 +326,23 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 								materialized[vm.Name] = struct{}{}
 							}
 
+							if vm.Status == "running" {
+								ns.CommittedMem += vm.MaxMem
+							}
+
 							if countSetVMs && hasClusterTag(vm.Tags, wantTag) {
 								ns.SameMachineRequestSetVMs++
 							}
 						}
 					} else {
-						n, err := p.proxmoxClient.Node(ctx, node.Node)
-						if err != nil {
-							return fmt.Errorf("failed to get node %q, %w", node.Node, err)
+						n, nodeErr := p.proxmoxClient.Node(ctx, node.Node)
+						if nodeErr != nil {
+							return fmt.Errorf("failed to get node %q, %w", node.Node, nodeErr)
 						}
 
-						vms, err := n.VirtualMachines(ctx)
-						if err != nil {
-							return fmt.Errorf("failed to get vms for node %q, %w", node.Node, err)
+						vms, vmsErr := n.VirtualMachines(ctx)
+						if vmsErr != nil {
+							return fmt.Errorf("failed to get vms for node %q, %w", node.Node, vmsErr)
 						}
 
 						ns.TotalVMs = len(vms)
@@ -300,6 +350,10 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 						for _, vm := range vms {
 							if vm.Name != "" {
 								materialized[vm.Name] = struct{}{}
+							}
+
+							if !bool(vm.Template) && vm.Status == "running" {
+								ns.CommittedMem += vm.MaxMem
 							}
 
 							if countSetVMs && (vm.HasTag(wantTag) || hasClusterTag(vm.Tags, wantTag)) {
@@ -319,6 +373,17 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 			var pickedNode nodeStatus
 
 			requestedMem := cmp.Or(data.Memory, uint64(4096)) * 1024 * 1024
+			// Without the VM list, reservations cannot be told apart from VMs that already
+			// exist (and use node memory), so they are not counted.
+			var pendingMem map[string]uint64
+			if hasClusterVMs || needClusterVMs {
+				pendingMem = p.scheduler.pendingMemory(pctx.GetRequestID(), materialized)
+			}
+
+			nodeInfoList, err = p.applyCapacityPolicy(logger, nodeInfoList, requestedMem, pendingMem)
+			if err != nil {
+				return err
+			}
 
 			// Under HA, Proxmox owns set spreading; only track in-flight reservations
 			// when client-side placement uses them (set spread/round-robin without HA,
@@ -328,6 +393,8 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 			} else {
 				pickedNode = selectNode(strategy, nodeInfoList, requestedMem)
 			}
+
+			p.warnIfPickedNodeShort(logger, pickedNode, requestedMem, pendingMem)
 
 			pctx.State.TypedSpec().Value.Node = pickedNode.Name
 
@@ -363,6 +430,10 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 				return nil
 			}
 
+			if err = p.checkExtensions(data.TalosExtensions); err != nil {
+				return err
+			}
+
 			arch := cmp.Or(data.Architecture, "amd64")
 
 			schematicOpts := []provision.SchematicOption{
@@ -390,6 +461,7 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 			pctx.State.TypedSpec().Value.Schematic = media.SchematicID
 
 			isoName := media.StorageKey + ".iso"
+			p.markISOUsed(isoName)
 
 			pctx.State.TypedSpec().Value.VolumeId = isoName
 
@@ -453,7 +525,28 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 				p.pendingISODownloadsMu.Unlock()
 			}
 
-			task, err := storage.DownloadURL(ctx, "iso", isoName, media.URL)
+			var task *proxmox.Task
+
+			if p.verifyISOChecksums {
+				sum, sumErr := p.isoChecksum(ctx, logger, media.StorageKey, media.URL)
+
+				switch {
+				case errors.Is(sumErr, errISOChecksumPending):
+					logger.Info("computing the Talos ISO checksum before downloading it to Proxmox", zap.String("volumeID", isoName))
+
+					return provision.NewRetryInterval(5 * time.Second)
+				case sumErr != nil:
+					return provision.NewRetryError(sumErr, 30*time.Second)
+				}
+
+				pctx.State.Metadata().Annotations().Set(bootISOChecksumAnnotation, sum)
+
+				// Proxmox verifies the download against the pinned checksum and discards it on mismatch.
+				task, err = storage.DownloadURLWithHash(ctx, "iso", isoName, media.URL, sum, "sha256")
+			} else {
+				task, err = storage.DownloadURL(ctx, "iso", isoName, media.URL)
+			}
+
 			if err != nil {
 				return err
 			}
@@ -733,7 +826,11 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 				return err
 			}
 
-			return applyGlobalDNSConfigPatch(ctx, pctx, data)
+			if err := applyGlobalDNSConfigPatch(ctx, pctx, data); err != nil {
+				return err
+			}
+
+			return applyClusterRoleConfigPatches(ctx, logger, pctx, data)
 		}),
 		provision.NewStep("allocateIPs", p.allocateMachineIPs),
 		provision.NewStep("startVM", func(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine]) error {
@@ -769,6 +866,11 @@ func (p *Provisioner) ProvisionSteps() []provision.Step[*resources.Machine] {
 					logger.Info("VM start task failed, but the VM is running", zap.Error(err))
 
 					return nil
+				}
+
+				var startData Data
+				if dataErr := pctx.UnmarshalProviderData(&startData); dataErr == nil {
+					err = explainStartFailure(err, spec.Node, spec.Vmid, cmp.Or(startData.Memory, uint64(4096)))
 				}
 
 				if gone || !retryStart(spec) {
@@ -910,7 +1012,21 @@ hostname: %s`,
 }
 
 // Deprovision implements infra.Provisioner.
-func (p *Provisioner) Deprovision(ctx context.Context, logger *zap.Logger, machine *resources.Machine, machineRequest *infra.MachineRequest) error {
+func (p *Provisioner) Deprovision(ctx context.Context, logger *zap.Logger, machine *resources.Machine, machineRequest *infra.MachineRequest) (err error) {
+	if p.metrics != nil {
+		start := time.Now()
+
+		defer func() {
+			result := observability.ResultOK
+			if err != nil {
+				result = observability.ResultError
+			}
+
+			p.metrics.Deprovisions.WithLabelValues(result).Inc()
+			p.metrics.DeprovisionDuration.Observe(time.Since(start).Seconds())
+		}()
+	}
+
 	unlock := p.lockMachine(machineRequest.Metadata().ID())
 	defer unlock()
 
@@ -1083,16 +1199,18 @@ func hasClusterTag(tags, want string) bool {
 }
 
 // User tags come first so the tags string is stable across reconciles.
+// The provider ownership tag marks the VM as created by this provider ID; orphan
+// cleanup only ever considers VMs that carry it.
 func buildTagsOption(userTags []string, machineRequestSet string) (string, bool) {
-	tags := make([]string, 0, len(userTags)+1)
+	tags := make([]string, 0, len(userTags)+2)
 	tags = append(tags, userTags...)
 
 	if machineRequestSet != "" {
 		tags = append(tags, machineRequestTagPrefix+machineRequestSet)
 	}
 
-	if len(tags) == 0 {
-		return "", false
+	if owner := providerOwnershipTag(); !slices.Contains(tags, owner) {
+		tags = append(tags, owner)
 	}
 
 	return strings.Join(tags, ";"), true
@@ -1745,6 +1863,8 @@ type nodeStatus struct {
 	MemoryFree               float64
 	CPUFree                  float64
 	FreeMem                  uint64
+	MaxMem                   uint64
+	CommittedMem             uint64
 	SameMachineRequestSetVMs int
 	TotalVMs                 int
 }
