@@ -86,12 +86,15 @@ func validatePatches(t *testing.T, clusterVersion string, machineType machine.Ty
 func TestConfigPatchesAreValidForEveryTalosFormat(t *testing.T) {
 	t.Parallel()
 
-	data := Data{
-		WorkloadProfile:   workloadProfileLonghorn,
-		DNSServers:        []string{"1.1.1.1", "fd00::53"},
-		DNSSearchDomains:  []string{"lan"},
-		AdvertisedSubnets: []string{"10.10.0.0/24"},
-		AdditionalDisks:   []AdditionalDisk{{DiskSize: 100, Filesystem: "ext4"}},
+	// The subtests run in parallel and normalising changes the data, so each gets its own.
+	newData := func() Data {
+		return Data{
+			WorkloadProfile:   workloadProfileLonghorn,
+			DNSServers:        []string{"1.1.1.1", "fd00::53"},
+			DNSSearchDomains:  []string{"lan"},
+			AdvertisedSubnets: []string{"10.10.0.0/24"},
+			AdditionalDisks:   []AdditionalDisk{{DiskSize: 100, Filesystem: "ext4"}},
+		}
 	}
 
 	for _, version := range []string{"v1.10.0", "v1.11.0", "v1.12.0", "v1.13.5", "v1.14.1", "v1.15.0"} {
@@ -99,6 +102,7 @@ func TestConfigPatchesAreValidForEveryTalosFormat(t *testing.T) {
 			t.Run(version+"/"+machineType.String(), func(t *testing.T) {
 				t.Parallel()
 
+				data := newData()
 				format := contractFormat(t, version)
 
 				_, dns, ok := globalDNSConfigPatch("req", format, data)
