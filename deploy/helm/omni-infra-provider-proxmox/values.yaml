@@ -1,0 +1,91 @@
+# Values of the omni-infra-provider-proxmox chart. See "Running in Kubernetes" in docs/operations.md.
+#
+# Do not run the provider inside a cluster it provisions itself: that cluster could then not be
+# repaired by it. Use a separate management cluster.
+#
+# Required:
+#   - omni.endpoint and omni.serviceAccountKey (or omni.existingSecret)
+#   - config.proxmox.url, and proxmox.tokenID / proxmox.tokenSecret (or proxmox.existingSecret)
+
+omni:
+  endpoint: ""                     # https://<account>.omni.siderolabs.io
+  # Infrastructure provider key (omnictl infraprovider create ...).
+  serviceAccountKey: ""
+  # Optional Operator service account key, needed to roll Machine Class changes out to existing VMs.
+  rolloutServiceAccountKey: ""
+  # Use an existing Secret with the keys OMNI_SERVICE_ACCOUNT_KEY and, optionally,
+  # OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY instead.
+  existingSecret: ""
+  insecureSkipVerify: false
+
+provider:
+  # Infrastructure provider ID: it must match the one created in Omni. Never change it afterwards.
+  id: proxmox
+  name: Proxmox
+  description: Proxmox infrastructure provider
+
+proxmox:
+  # API token. For password authentication, use existingSecret with PROXMOX_USERNAME,
+  # PROXMOX_PASSWORD and PROXMOX_REALM.
+  tokenID: ""
+  tokenSecret: ""
+  # Use an existing Secret whose keys are the provider's PROXMOX_* environment variables instead.
+  existingSecret: ""
+
+# Contents of the provider's config.yaml, rendered into a ConfigMap: keep credentials out of it.
+# See docs/operations.md for every setting.
+config:
+  proxmox:
+    url: ""                        # https://pve.example.com:8006/api2/json
+    # insecureSkipVerify: true
+    # minVMID: 5000
+    # maxVMID: 5999
+    # nodeGroups:
+    #   rack-a: [pve1, pve2]
+  # capacity:
+  #   mode: prefer
+  # cleanup:
+  #   interval: 1h
+  # autoReplace:
+  #   interval: 1m
+  # deprovision:
+  #   shutdownTimeout: 30s
+
+# Additional command line flags, e.g. ["--machineset-update-strategy=on-delete"].
+extraArgs: []
+
+image:
+  repository: ghcr.io/cefiro-labs/omni-infra-provider-proxmox
+  tag: ""                          # Defaults to Chart.appVersion
+  digest: ""                       # sha256:...; takes precedence over tag
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Extra replicas are hot standbys waiting for the singleton lease. They report "not ready" while
+# they wait, so the Deployment shows fewer ready pods than replicas.
+replicas: 1
+
+metrics:
+  service:
+    enabled: true
+  # Needs the Prometheus Operator CRDs.
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 512Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podLabels: {}
+podAnnotations: {}
+nameOverride: ""
+fullnameOverride: ""

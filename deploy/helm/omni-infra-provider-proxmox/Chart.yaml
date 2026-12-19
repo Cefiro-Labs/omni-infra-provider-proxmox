@@ -1,0 +1,17 @@
+apiVersion: v2
+name: omni-infra-provider-proxmox
+description: |
+  Runs the Omni infrastructure provider for Proxmox VE in a Kubernetes cluster.
+  Adapted from the provider chart of bearbinary/omni-infra-provider-truenas (MIT).
+type: application
+version: 0.1.0
+# appVersion is the provider image tag this chart deploys by default.
+appVersion: "5.2.1"
+home: https://github.com/Cefiro-Labs/omni-infra-provider-proxmox
+sources:
+  - https://github.com/Cefiro-Labs/omni-infra-provider-proxmox
+keywords:
+  - proxmox
+  - omni
+  - talos
+  - infrastructure-provider

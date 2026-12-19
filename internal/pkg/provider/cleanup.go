@@ -490,15 +490,8 @@ func (c *cleaner) deleteOrphanVM(ctx context.Context, res *proxmox.ClusterResour
 		}
 	}
 
-	if !vm.IsStopped() {
-		task, stopErr := vm.Stop(ctx)
-		if stopErr == nil {
-			stopErr = c.p.waitForTaskToFinish(ctx, task)
-		}
-
-		if stopErr != nil {
-			return fmt.Errorf("failed to stop: %w", stopErr)
-		}
+	if err = c.p.stopVMForDeletion(ctx, c.logger, vm); err != nil {
+		return err
 	}
 
 	c.p.cleanupVMCloudInitISO(ctx, c.logger, vm)

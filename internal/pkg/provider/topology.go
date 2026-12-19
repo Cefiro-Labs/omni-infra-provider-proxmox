@@ -19,6 +19,7 @@ import (
 	"go.uber.org/zap"
 	"go.yaml.in/yaml/v4"
 
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/meta"
 	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
 
@@ -619,7 +620,7 @@ func (p *Provisioner) applyClonedVMConfigAndResize(
 		vmOptions = append(vmOptions, proxmox.VirtualMachineOption{Name: "balloon", Value: 0})
 	}
 
-	vmOptions = append(vmOptions, buildNICOptions(data.EffectiveNICs())...)
+	vmOptions = append(vmOptions, buildNICOptions(withDeterministicMACs(data.EffectiveNICs(), data, meta.ProviderID, pctx.GetRequestID()))...)
 	vmOptions = append(vmOptions, buildPCIDeviceOptions(data.PCIDevices)...)
 	vmOptions = append(vmOptions, buildUSBDeviceOptions(data.USBDevices)...)
 	vmOptions = append(vmOptions, buildEnterpriseVMOptions(data)...)
@@ -945,8 +946,8 @@ func applyDiskVolumeConfigPatches(ctx context.Context, _ *zap.Logger, pctx provi
 // machine config patch. The NoCloud network-config only feeds Talos' platform layer, which
 // DHCP-provided resolvers override, so without the patch the settings are silently ignored
 // on DHCP interfaces. Machine configuration has the highest priority in Talos.
-func applyGlobalDNSConfigPatch(ctx context.Context, pctx provision.Context[*resources.Machine], data Data) error {
-	patchName, patchYAML, ok := globalDNSConfigPatch(pctx.GetRequestID(), data)
+func applyGlobalDNSConfigPatch(ctx context.Context, pctx provision.Context[*resources.Machine], format talosFormat, data Data) error {
+	patchName, patchYAML, ok := globalDNSConfigPatch(pctx.GetRequestID(), format, data)
 	if !ok {
 		return nil
 	}
@@ -958,7 +959,7 @@ func applyGlobalDNSConfigPatch(ctx context.Context, pctx provision.Context[*reso
 	return nil
 }
 
-func globalDNSConfigPatch(requestID string, data Data) (string, []byte, bool) {
+func globalDNSConfigPatch(requestID string, format talosFormat, data Data) (string, []byte, bool) {
 	servers := nonBlankSelections(data.DNSServers)
 	search := nonBlankSelections(data.DNSSearchDomains)
 
@@ -966,6 +967,20 @@ func globalDNSConfigPatch(requestID string, data Data) (string, []byte, bool) {
 		return "", nil, false
 	}
 
+	patch := legacyDNSPatch(servers, search)
+	if format.resolverDocument() {
+		patch = resolverConfigDocument(servers, search)
+	}
+
+	patchYAML, err := yaml.Marshal(patch)
+	if err != nil {
+		return "", nil, false
+	}
+
+	return fmt.Sprintf("900-proxmox-dns-%s", requestID), patchYAML, true
+}
+
+func legacyDNSPatch(servers, search []string) map[string]any {
 	network := map[string]any{}
 	if len(servers) > 0 {
 		network["nameservers"] = servers
@@ -975,12 +990,51 @@ func globalDNSConfigPatch(requestID string, data Data) (string, []byte, bool) {
 		network["searchDomains"] = search
 	}
 
-	patchYAML, err := yaml.Marshal(map[string]any{"machine": map[string]any{"network": network}})
-	if err != nil {
-		return "", nil, false
+	return map[string]any{"machine": map[string]any{"network": network}}
+}
+
+func resolverConfigDocument(servers, search []string) map[string]any {
+	doc := talosDocument("ResolverConfig")
+
+	if len(servers) > 0 {
+		nameservers := make([]map[string]any, 0, len(servers))
+		for _, server := range servers {
+			nameservers = append(nameservers, map[string]any{"address": strings.TrimSpace(server)})
+		}
+
+		doc["nameservers"] = nameservers
 	}
 
-	return fmt.Sprintf("900-proxmox-dns-%s", requestID), patchYAML, true
+	if len(search) > 0 {
+		doc["searchDomains"] = map[string]any{"domains": search}
+	}
+
+	return doc
+}
+
+// talosDocument starts a Talos multi-document config document.
+func talosDocument(kind string) map[string]any {
+	return map[string]any{"apiVersion": "v1alpha1", "kind": kind}
+}
+
+// marshalDocuments renders several documents as one YAML stream.
+func marshalDocuments(docs ...map[string]any) ([]byte, error) {
+	var out []byte
+
+	for i, doc := range docs {
+		raw, err := yaml.Marshal(doc)
+		if err != nil {
+			return nil, err
+		}
+
+		if i > 0 {
+			out = append(out, "---\n"...)
+		}
+
+		out = append(out, raw...)
+	}
+
+	return out, nil
 }
 
 func diskVolumeConfigPatch(requestID string, disk Disk) (string, []byte) {
@@ -1001,6 +1055,10 @@ provisioning:
   minSize: %s
   grow: true
 `, volName, serial, minSize)
+
+	if disk.Filesystem != "" {
+		patchYAML += fmt.Sprintf("filesystem:\n  type: %s\n", disk.Filesystem)
+	}
 
 	return fmt.Sprintf("900-proxmox-volume-%s-%s", requestID, volName), []byte(patchYAML)
 }
@@ -1060,26 +1118,38 @@ func isControlPlaneRequestSet(setID string) bool {
 
 // advertisedSubnetsConfigPatch pins the kubelet node IP (and etcd on control planes) to the
 // advertised subnets, so multi-NIC VMs do not register the address of an arbitrary interface.
-func advertisedSubnetsConfigPatch(requestID string, subnets []string, controlPlane bool) (string, []byte, bool) {
+func advertisedSubnetsConfigPatch(requestID string, format talosFormat, subnets []string, controlPlane bool) (string, []byte, bool) {
 	if len(subnets) == 0 {
 		return "", nil, false
 	}
 
-	patch := map[string]any{
-		"machine": map[string]any{
-			"kubelet": map[string]any{
-				"nodeIP": map[string]any{"validSubnets": subnets},
-			},
-		},
+	legacy := map[string]any{}
+	docs := []map[string]any{}
+	nodeIP := map[string]any{"validSubnets": subnets}
+
+	if format.kubernetesDocuments() {
+		doc := talosDocument("KubeNodeConfig")
+		doc["nodeIP"] = nodeIP
+		docs = append(docs, doc)
+	} else {
+		legacy["machine"] = map[string]any{"kubelet": map[string]any{"nodeIP": nodeIP}}
 	}
 
 	if controlPlane {
-		patch["cluster"] = map[string]any{
-			"etcd": map[string]any{"advertisedSubnets": subnets},
+		if format.etcdDocuments() {
+			doc := talosDocument("EtcdMemberConfig")
+			doc["advertisedSubnets"] = subnets
+			docs = append(docs, doc)
+		} else {
+			legacy["cluster"] = map[string]any{"etcd": map[string]any{"advertisedSubnets": subnets}}
 		}
 	}
 
-	patchYAML, err := yaml.Marshal(patch)
+	if len(legacy) > 0 {
+		docs = append([]map[string]any{legacy}, docs...)
+	}
+
+	patchYAML, err := marshalDocuments(docs...)
 	if err != nil {
 		return "", nil, false
 	}
@@ -1087,16 +1157,22 @@ func advertisedSubnetsConfigPatch(requestID string, subnets []string, controlPla
 	return fmt.Sprintf("900-proxmox-subnets-%s", requestID), patchYAML, true
 }
 
-// longhornConfigPatch prepares a node for Longhorn: the iSCSI initiator module, the
-// /var/mnt/longhorn user volume bound to /var/lib/longhorn (where Longhorn writes replicas;
-// without the bind they would land on the ephemeral system disk), and the
+// longhornConfigPatch prepares a node for Longhorn: the iSCSI initiator module and the
 // vm.overcommit_memory setting Longhorn requires.
-func longhornConfigPatch(requestID string) (string, []byte) {
-	return fmt.Sprintf("900-proxmox-longhorn-%s", requestID), []byte(`machine:
+//
+// Up to Talos 1.13 it also binds the /var/mnt/longhorn user volume to /var/lib/longhorn, Longhorn's
+// default data path. The 1.14 config format has no kubelet extraMounts, so there Longhorn must be
+// installed with defaultDataPath=/var/mnt/longhorn.
+func longhornConfigPatch(requestID string, format talosFormat) (string, []byte) {
+	patch := `machine:
   kernel:
     modules:
       - name: iscsi_tcp
-  kubelet:
+  sysctls:
+    vm.overcommit_memory: "1"
+`
+	if !format.kubernetesDocuments() {
+		patch += `  kubelet:
     extraMounts:
       - destination: /var/lib/longhorn
         type: bind
@@ -1105,13 +1181,14 @@ func longhornConfigPatch(requestID string) (string, []byte) {
           - bind
           - rshared
           - rw
-  sysctls:
-    vm.overcommit_memory: "1"
-`)
+`
+	}
+
+	return fmt.Sprintf("900-proxmox-longhorn-%s", requestID), []byte(patch)
 }
 
 // applyClusterRoleConfigPatches creates the advertised-subnets and Longhorn patches.
-func applyClusterRoleConfigPatches(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine], data Data) error {
+func applyClusterRoleConfigPatches(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine], format talosFormat, data Data) error {
 	subnets, err := parseAdvertisedSubnets(data.AdvertisedSubnets)
 	if err != nil {
 		return err
@@ -1120,20 +1197,39 @@ func applyClusterRoleConfigPatches(ctx context.Context, logger *zap.Logger, pctx
 	setID, _ := pctx.GetMachineRequestSetID()
 	controlPlane := isControlPlaneRequestSet(setID)
 
-	if name, patchYAML, ok := advertisedSubnetsConfigPatch(pctx.GetRequestID(), subnets, controlPlane); ok {
+	if name, patchYAML, ok := advertisedSubnetsConfigPatch(pctx.GetRequestID(), format, subnets, controlPlane); ok {
 		if err = pctx.CreateConfigPatch(ctx, name, patchYAML); err != nil {
 			return fmt.Errorf("failed to create advertised subnets config patch: %w", err)
 		}
 
-		logger.Info("applied advertised subnets config patch", zap.Strings("subnets", subnets), zap.Bool("control_plane", controlPlane))
+		logger.Info("applied advertised subnets config patch", zap.Strings("subnets", subnets),
+			zap.Bool("control_plane", controlPlane), zap.Stringer("config_format", format.contract))
+
+		// Only control planes carry settings (node labels) the new document conflicts with.
+		if controlPlane && format.ambiguous() {
+			logger.Warn("assuming the cluster was created with this Talos version; if it was created with Talos 1.13 or older and upgraded, "+
+				"the advertised_subnets patch will be rejected: set --omni-rollout-service-account-key so the provider can read the cluster's original version",
+				zap.Stringer("config_format", format.contract))
+		}
 	}
 
 	if data.WorkloadProfile == workloadProfileLonghorn {
-		name, patchYAML := longhornConfigPatch(pctx.GetRequestID())
+		name, patchYAML := longhornConfigPatch(pctx.GetRequestID(), format)
 		if err = pctx.CreateConfigPatch(ctx, name, patchYAML); err != nil {
 			return fmt.Errorf("failed to create Longhorn config patch: %w", err)
+		}
+
+		if format.kubernetesDocuments() {
+			logger.Warn("this Talos config format cannot bind /var/lib/longhorn: install Longhorn with defaultSettings.defaultDataPath=/var/mnt/longhorn, "+
+				"otherwise replicas are stored on the system disk", zap.Stringer("config_format", format.contract))
 		}
 	}
 
 	return nil
+}
+
+// needsTalosFormat reports whether any patch of this class depends on the config format.
+func needsTalosFormat(data Data) bool {
+	return len(nonBlankSelections(data.DNSServers)) > 0 || len(nonBlankSelections(data.DNSSearchDomains)) > 0 ||
+		len(nonBlankSelections(data.AdvertisedSubnets)) > 0 || data.WorkloadProfile == workloadProfileLonghorn
 }

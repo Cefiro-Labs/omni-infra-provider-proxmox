@@ -14,13 +14,13 @@ import (
 func TestGlobalDNSConfigPatch(t *testing.T) {
 	t.Parallel()
 
-	_, _, ok := globalDNSConfigPatch("req-1", Data{})
+	_, _, ok := globalDNSConfigPatch("req-1", contractFormat(t, "v1.13.0"), Data{})
 	require.False(t, ok, "no patch without global DNS settings")
 
-	_, _, ok = globalDNSConfigPatch("req-1", Data{DNSServers: []string{" "}})
+	_, _, ok = globalDNSConfigPatch("req-1", contractFormat(t, "v1.13.0"), Data{DNSServers: []string{" "}})
 	require.False(t, ok, "blank selections are ignored")
 
-	name, raw, ok := globalDNSConfigPatch("req-1", Data{
+	name, raw, ok := globalDNSConfigPatch("req-1", contractFormat(t, "v1.13.0"), Data{
 		DNSServers:       []string{"1.1.1.1", "9.9.9.9"},
 		DNSSearchDomains: []string{"e2e.local"},
 	})
@@ -40,7 +40,7 @@ func TestGlobalDNSConfigPatch(t *testing.T) {
 	require.Equal(t, []string{"1.1.1.1", "9.9.9.9"}, patch.Machine.Network.Nameservers)
 	require.Equal(t, []string{"e2e.local"}, patch.Machine.Network.SearchDomains)
 
-	_, raw, ok = globalDNSConfigPatch("req-2", Data{DNSServers: []string{"1.1.1.1"}})
+	_, raw, ok = globalDNSConfigPatch("req-2", contractFormat(t, "v1.13.0"), Data{DNSServers: []string{"1.1.1.1"}})
 	require.True(t, ok)
 	require.NotContains(t, string(raw), "searchDomains")
 }

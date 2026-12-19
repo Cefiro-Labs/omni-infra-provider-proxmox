@@ -78,7 +78,7 @@ Despite its historical name, `OMNI_SERVICE_ACCOUNT_KEY` must contain an **infras
 docker run -d --name omni-proxmox --restart unless-stopped \
   --mount type=bind,source="$(pwd)/config.yaml",target=/config.yaml,readonly \
   -e OMNI_ENDPOINT -e OMNI_SERVICE_ACCOUNT_KEY \
-  ghcr.io/cefiro-labs/omni-infra-provider-proxmox:v5.2.0 \
+  ghcr.io/cefiro-labs/omni-infra-provider-proxmox:v5.2.1 \
   --config-file /config.yaml
 ```
 
@@ -89,7 +89,7 @@ Each release is published under several tags:
 
 | Tag | Points to |
 | --- | --- |
-| `v5.2.0`, `5.2.0` | Exactly that release |
+| `v5.2.1`, `5.2.1` | Exactly that release |
 | `5.2` | The newest `5.2.x` patch release |
 | `5` | The newest `5.x` release |
 | `latest` | The newest stable release |
@@ -97,6 +97,8 @@ Each release is published under several tags:
 | `main-<sha>` | One build of `main` |
 
 Pin a full version in production; `5.2` picks up patch releases on the next pull.
+
+To run the provider in Kubernetes, use the Helm chart in [deploy/helm/omni-infra-provider-proxmox](deploy/helm/omni-infra-provider-proxmox); see [Running in Kubernetes](docs/operations.md#running-in-kubernetes).
 
 ### Operations
 
@@ -116,6 +118,8 @@ autoReplace:
 security:
   allowedExtensions: [siderolabs/intel-ucode]
   verifyISOChecksums: true  # pin and verify the SHA-256 of every Talos ISO
+deprovision:
+  shutdownTimeout: 30s      # clean shutdown before a VM is deleted (on by default; 0s stops it at once)
 ```
 
 Images are signed with cosign and ship an SBOM and provenance attestation.
@@ -158,6 +162,7 @@ The first disk is the boot disk.
 Later entries are data disks, assigned consecutive slots on their chosen bus (`scsi`, `virtio`, or `sata`).
 Legacy fields such as `cores`, `memory`, `disk_size`, `storage_selector`, `network_bridge`, `additional_disks`, and `additional_nics` remain supported.
 Field names use snake_case: `cores`, `disk_size`, and `storage_selector`, rather than `cpu`, `diskSize`, or `storageSelector`.
+The provider ignores fields it does not know, and logs a warning naming them when it provisions a machine, so check its log after editing a class by hand.
 
 For CLI usage, a Machine Class is an Omni resource:
 
@@ -181,7 +186,7 @@ Apply it with `omnictl apply -f machine-class.yaml`, then select the class when 
 
 ## Destroying a cluster
 
-When Omni tears down a MachineRequest, the provider stops its VM, removes protection when needed, and asks Proxmox to delete it with `purge=1` and `destroy-unreferenced-disks=1`. This removes the VM's used/owned disks and matching unreferenced disks on enabled storages, and removes its references from backup/replication jobs and HA configuration. The provider waits for the deletion task to succeed before completing teardown; failed deletion stays pending for retry. The [Proxmox VM API](https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu.pm) requires `VM.Allocate` on `/vms/<vmid>` for deletion and `VM.PowerMgmt` to stop it.
+When Omni tears down a MachineRequest, the provider shuts its VM down (or stops it if it is still running after 30 seconds, see [Deleting VMs](docs/operations.md#deleting-vms)), removes protection when needed, and asks Proxmox to delete it with `purge=1` and `destroy-unreferenced-disks=1`. This removes the VM's used/owned disks and matching unreferenced disks on enabled storages, and removes its references from backup/replication jobs and HA configuration. The provider waits for the deletion task to succeed before completing teardown; failed deletion stays pending for retry. The [Proxmox VM API](https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu.pm) requires `VM.Allocate` on `/vms/<vmid>` for deletion and `VM.PowerMgmt` to stop it.
 
 The private `user-data-<vmid>.iso` needs the separate `Datastore.Allocate` privilege on its ISO storage (for example `/storage/local`), as specified by the [storage content API](https://github.com/proxmox/pve-storage/blob/master/src/PVE/API2/Storage/Content.pm). `Datastore.AllocateSpace` and `Datastore.AllocateTemplate` alone are insufficient. With privilege separation enabled, both the user and token must have the required privilege.
 
@@ -296,6 +301,7 @@ disks:
 
 A data disk's `volume_name` creates a Talos `UserVolumeConfig` mounted at `/var/mnt/<name>`, matching that disk's serial.
 Names use lowercase letters, digits and hyphens; names producing the same serial are rejected.
+The volume is formatted as XFS; set `filesystem: ext4` next to `volume_name` for ext4. The filesystem of an existing machine cannot be changed, only that of new or replaced ones.
 Set firmware, HA, disk tuning and Talos extensions explicitly. The QEMU guest-agent extension is always included.
 
 ### Longhorn nodes and pinned node addresses
@@ -310,8 +316,12 @@ disks:
 advertised_subnets: [10.10.0.0/24]
 ```
 
-The `longhorn` profile applies the `storage-node` disk tuning, adds the `iscsi-tools` and `util-linux-tools` extensions, loads `iscsi_tcp`, bind-mounts `/var/mnt/longhorn` to `/var/lib/longhorn` for the kubelet, and names the first data disk's Talos volume `longhorn`. It needs a data disk.
+The `longhorn` profile applies the `storage-node` disk tuning, adds the `iscsi-tools` and `util-linux-tools` extensions, loads `iscsi_tcp`, and names the first data disk's Talos volume `longhorn`, mounted at `/var/mnt/longhorn`. It needs a data disk.
+**Install Longhorn with `defaultSettings.defaultDataPath=/var/mnt/longhorn`.** On clusters created with Talos 1.13 or older the profile also binds that directory to Longhorn's default path, `/var/lib/longhorn`, but the Talos 1.14 config format has no equivalent: with the default path, replicas would be written to the system disk.
 `advertised_subnets` makes the kubelet pick its node IP from these CIDRs and, on control planes, etcd advertise only addresses in them; use it when VMs have more than one network.
+
+`advertised_subnets`, `dns_servers` and `dns_search_domains` are written in the config format of the Talos version **the cluster was created with**, because Talos 1.14 replaced these settings with separate documents and rejects the old ones.
+The provider reads that version with the [Operator key](#rolling-out-machine-class--machineset-changes). Without the key it assumes the machine's own Talos version, which is wrong only for clusters created with 1.13 or older and upgraded since: there, set the key if you use `advertised_subnets` on control planes.
 
 ### Static addresses and pools
 
@@ -326,9 +336,10 @@ nics:
 Use a dedicated range excluding gateways, DHCP ranges, and manually assigned IPs.
 Pool reservations are persisted in Omni before the VM starts and restored after a provider restart.
 Overlapping pools share reservations within a provider process; separate provider IDs and external IPAM systems do not coordinate leases.
+For DHCP reservations instead, note that a new VM's MAC addresses are derived from the provider ID, its machine request ID and the NIC's position (`02:...`), so provisioning retries do not change them. Set `mac_address` on a NIC to choose one, or `deterministic_mac: false` for addresses generated by Proxmox.
 Subnet notation is also accepted, with a bounded candidate window; explicit ranges make the intended allocation limits clearer.
 
-Global `dns_servers` and `dns_search_domains` are written to the NoCloud network config and also added as a Talos machine config patch (`machine.network.nameservers` / `searchDomains`), because Talos prefers DHCP-provided resolvers over platform network config. The patch applies to every NIC, including DHCP ones; per-NIC and per-bond nameservers only reach the NoCloud config.
+Global `dns_servers` and `dns_search_domains` are written to the NoCloud network config and also added as a Talos machine config patch (a `ResolverConfig` document, or `machine.network.nameservers` / `searchDomains` on clusters created with Talos 1.13 or older), because Talos prefers DHCP-provided resolvers over platform network config. The patch applies to every NIC, including DHCP ones; per-NIC and per-bond nameservers only reach the NoCloud config.
 
 ### HA, replication and hardware mappings
 

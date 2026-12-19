@@ -32,6 +32,7 @@ import (
 	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/config"
 	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/observability"
 	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/ha"
+	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/meta"
 	"github.com/cefiro-labs/omni-infra-provider-proxmox/internal/pkg/provider/resources"
 )
 
@@ -72,12 +73,14 @@ type Provisioner struct {
 	scheduler             *scheduler
 	ipAllocator           *ipPoolAllocator
 	machineState          state.State
+	clusterState          state.State
 	customNodeGroups      map[string][]string
 	pendingISODownloads   map[string]string
 	isoUploadLocks        map[string]*sync.Mutex
 	machineLocks          map[string]*sync.Mutex
 	pendingVMIDs          map[int]time.Time
 	capacity              CapacityPolicy
+	shutdownTimeout       time.Duration
 	isoUse                isoUseTracker
 	isoSums               isoChecksums
 	allowedExtensions     []string
@@ -190,6 +193,8 @@ func (p *Provisioner) provisionSteps() []provision.Step[*resources.Machine] {
 			}
 
 			data.ApplyWorkloadProfile()
+
+			warnUnknownFields(logger, pctx)
 
 			if err := data.Validate(); err != nil {
 				return err
@@ -747,7 +752,7 @@ func (p *Provisioner) provisionSteps() []provision.Step[*resources.Machine] {
 			vmOptions = append(vmOptions, buildDiskOptions(effectiveDisks, resolvedDiskStorages)...)
 
 			// Append all resolved NICs (net0, net1, ...)
-			vmOptions = append(vmOptions, buildNICOptions(data.EffectiveNICs())...)
+			vmOptions = append(vmOptions, buildNICOptions(withDeterministicMACs(data.EffectiveNICs(), data, meta.ProviderID, pctx.GetRequestID()))...)
 
 			if value, ok := buildTagsOption(data.Tags, machineRequestSet); ok {
 				vmOptions = append(vmOptions, proxmox.VirtualMachineOption{
@@ -826,11 +831,20 @@ func (p *Provisioner) provisionSteps() []provision.Step[*resources.Machine] {
 				return err
 			}
 
-			if err := applyGlobalDNSConfigPatch(ctx, pctx, data); err != nil {
+			if !needsTalosFormat(data) {
+				return nil
+			}
+
+			format, err := p.resolveTalosFormat(ctx, logger, pctx)
+			if err != nil {
 				return err
 			}
 
-			return applyClusterRoleConfigPatches(ctx, logger, pctx, data)
+			if err := applyGlobalDNSConfigPatch(ctx, pctx, format, data); err != nil {
+				return err
+			}
+
+			return applyClusterRoleConfigPatches(ctx, logger, pctx, format, data)
 		}),
 		provision.NewStep("allocateIPs", p.allocateMachineIPs),
 		provision.NewStep("startVM", func(ctx context.Context, logger *zap.Logger, pctx provision.Context[*resources.Machine]) error {
@@ -1755,15 +1769,8 @@ func (p *Provisioner) destroyVM(ctx context.Context, logger *zap.Logger, machine
 		}
 	}
 
-	if !vm.IsStopped() {
-		task, stopErr := vm.Stop(ctx)
-		if stopErr != nil {
-			return fmt.Errorf("POST /nodes/%s/qemu/%d/status/stop (requires VM.PowerMgmt on /vms/%d): %w", node, vmid, vmid, stopErr)
-		}
-
-		if stopErr = p.waitForTaskToFinish(ctx, task); stopErr != nil {
-			return fmt.Errorf("failed to wait for VM %d to stop on node %q: %w", vmid, node, stopErr)
-		}
+	if err := p.stopVMForDeletion(ctx, logger, vm); err != nil {
+		return err
 	}
 
 	// go-proxmox's VM.Delete first deletes the NoCloud ISO, requiring

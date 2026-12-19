@@ -35,6 +35,26 @@ type Config struct {
 	Proxmox     Proxmox     `yaml:"proxmox"`
 	Cleanup     Cleanup     `yaml:"cleanup,omitempty"`
 	AutoReplace AutoReplace `yaml:"autoReplace,omitempty"`
+	Deprovision Deprovision `yaml:"deprovision,omitempty"`
+}
+
+// DefaultShutdownTimeout is how long a VM gets to shut down cleanly before it is deleted.
+const DefaultShutdownTimeout = 30 * time.Second
+
+// Deprovision configures how VMs are deleted.
+type Deprovision struct {
+	// ShutdownTimeout is how long a VM gets to shut down before it is stopped and deleted
+	// (default 30s); 0s stops it immediately.
+	ShutdownTimeout *time.Duration `yaml:"shutdownTimeout,omitempty"`
+}
+
+// EffectiveShutdownTimeout returns the configured timeout or its default.
+func (d Deprovision) EffectiveShutdownTimeout() time.Duration {
+	if d.ShutdownTimeout == nil {
+		return DefaultShutdownTimeout
+	}
+
+	return *d.ShutdownTimeout
 }
 
 // Capacity configures the memory check done when a VM is placed on a node.
@@ -201,6 +221,10 @@ func (c Config) validateFeatures() error {
 
 	if c.Cleanup.Interval < 0 || c.Cleanup.OrphanGracePeriod < 0 || c.Cleanup.ISOMinAge < 0 || c.AutoReplace.Interval < 0 {
 		return fmt.Errorf("cleanup and autoReplace durations cannot be negative")
+	}
+
+	if d := c.Deprovision.EffectiveShutdownTimeout(); d != 0 && (d < time.Second || d > 10*time.Minute) {
+		return fmt.Errorf("deprovision.shutdownTimeout must be 0s or between 1s and 10m")
 	}
 
 	if c.Cleanup.Interval > 0 && c.Cleanup.Interval < time.Minute {

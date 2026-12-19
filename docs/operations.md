@@ -62,6 +62,29 @@ duplicate VMs. The provider therefore holds a lease in Omni: annotations on its 
 `--singleton-enabled=false` (env `PROVIDER_SINGLETON_ENABLED=false`) turns this off; only do it when
 you are sure a single instance runs.
 
+## Running in Kubernetes
+
+The chart in [`deploy/helm/omni-infra-provider-proxmox`](../deploy/helm/omni-infra-provider-proxmox) runs the provider as a Deployment.
+Do not deploy it into a cluster that this same provider provisions: if that cluster breaks, nothing is left to repair it.
+
+```sh
+kubectl create namespace omni-proxmox
+kubectl -n omni-proxmox create secret generic omni-key \
+  --from-literal=OMNI_SERVICE_ACCOUNT_KEY=... --from-literal=OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY=...
+kubectl -n omni-proxmox create secret generic proxmox-token \
+  --from-literal=PROXMOX_TOKEN_ID='omni@pve!provider' --from-literal=PROXMOX_TOKEN_SECRET=...
+helm install omni-proxmox deploy/helm/omni-infra-provider-proxmox -n omni-proxmox \
+  --set omni.endpoint=https://<account>.omni.siderolabs.io \
+  --set omni.existingSecret=omni-key --set proxmox.existingSecret=proxmox-token \
+  --set config.proxmox.url=https://pve.example.com:8006/api2/json
+```
+
+- Everything under `config` becomes the provider's `config.yaml`. It is stored in a ConfigMap, so the
+  chart refuses Proxmox passwords and token secrets there.
+- Upgrades stop the old pod before starting the new one: a new instance is not ready until the old
+  one releases the lease. With `replicas: 2` the second pod is a standby and shows as not ready.
+- The pod needs no Kubernetes permissions; it only connects to Omni and Proxmox.
+
 ## Memory capacity
 
 When the provider picks a node, it compares the VM's memory with each node's free memory, minus
@@ -81,6 +104,18 @@ capacity:
 
 When Proxmox cannot start a VM because the host is out of memory, the provisioning error names the
 node, the VM and the memory it requested instead of the raw QEMU error.
+
+## Deleting VMs
+
+```yaml
+deprovision:
+  shutdownTimeout: 30s      # default; 0s stops the VM at once, otherwise between 1s and 10m
+```
+
+Before deleting a VM, the provider asks the guest to shut down, so that it can stop its pods and
+unmount its volumes. If it is still running after `shutdownTimeout`, or cannot be asked at all, the VM
+is stopped as if unplugged and deleted as usual: a hanging guest delays the deletion, it never blocks
+it. This also applies to rolling replacements and to orphan VMs deleted by the cleanup.
 
 ## Cleanup of leftovers
 
@@ -102,7 +137,7 @@ cannot be read, the pass does nothing.
 - **Orphan VMs**: VMs tagged `omni-provider.<provider id>` (added to every VM created from this
   version on) whose name matches no MachineRequest or Machine and whose VMID no machine records, for
   longer than `orphanGracePeriod`. Templates and VMs without the tag are never touched, so VMs created
-  by earlier versions are never deleted. Deletion removes protection, stops the VM and purges it with
+  by earlier versions are never deleted. Deletion removes protection, shuts the VM down and purges it with
   its unreferenced disks.
 
 Found items appear in `omni_proxmox_cleanup_candidates` and the log. Run report-only for a while,

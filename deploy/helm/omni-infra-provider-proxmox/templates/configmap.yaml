@@ -1,0 +1,13 @@
+{{- $proxmox := .Values.config.proxmox | default dict }}
+{{- if or $proxmox.password $proxmox.tokenSecret }}
+{{- fail "config is stored in a ConfigMap: move the Proxmox credentials to proxmox.tokenID / proxmox.tokenSecret or proxmox.existingSecret" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "provider.fullname" . }}
+  labels:
+    {{- include "provider.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    {{- toYaml .Values.config | nindent 4 }}
