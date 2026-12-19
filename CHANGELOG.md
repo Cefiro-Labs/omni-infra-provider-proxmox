@@ -1,3 +1,11 @@
+## [Omni Infra Provider Proxmox 5.2.2](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/releases/tag/v5.2.2) (2026-12-19)
+
+Security update of Go and its network libraries. Nothing else changes, and no configuration changes are required to upgrade from 5.2.1.
+
+### Security
+
+- Built with Go 1.27.5 instead of 1.27.4, and `golang.org/x/net` v0.64.0 instead of v0.63.0. This fixes six known vulnerabilities in code the provider uses: [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037), [GO-2026-7038](https://pkg.go.dev/vuln/GO-2026-7038), [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039), [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049), [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052). `govulncheck` reports none after the update.
+
 ## [Omni Infra Provider Proxmox 5.2.1](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/releases/tag/v5.2.1) (2026-12-19)
 
 Fixes `advertised_subnets`, the `longhorn` profile and global DNS settings on clusters created with Talos 1.14 or newer, and adds a Helm chart for the provider, clean VM shutdown, predictable MAC addresses and ext4 data volumes. No configuration changes are required to upgrade from 5.2.0.
