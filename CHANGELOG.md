@@ -1,3 +1,28 @@
+## [Omni Infra Provider Proxmox 5.2.1](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/releases/tag/v5.2.1) (2026-12-19)
+
+Fixes `advertised_subnets`, the `longhorn` profile and global DNS settings on clusters created with Talos 1.14 or newer, and adds a Helm chart for the provider, clean VM shutdown, predictable MAC addresses and ext4 data volumes. No configuration changes are required to upgrade from 5.2.0.
+
+### Upgrade notes
+
+- **Machines already created on a Talos 1.14+ cluster** with `advertised_subnets`, `dns_servers`, `dns_search_domains` or the `longhorn` profile keep the config patch of the version that created them, which Talos rejects. Upgrading does not rewrite it: replace those machines.
+- **Longhorn on clusters created with Talos 1.14 or newer** must be installed with `defaultSettings.defaultDataPath=/var/mnt/longhorn`. That config format has no equivalent of the kubelet mount the profile used to map Longhorn's default path to the data disk. The provider logs a warning when it applies.
+- VMs are now asked to shut down before they are deleted, which can delay each deletion by up to 30 seconds. `deprovision.shutdownTimeout: 0s` restores the immediate stop.
+- New VMs get MAC addresses derived from their machine request (`02:...`) instead of random ones. Existing VMs keep theirs; `deterministic_mac: false` in the Machine Class restores the old behaviour.
+
+### Features
+
+- Helm chart for the provider in `deploy/helm/omni-infra-provider-proxmox`.
+- Clean guest shutdown before a VM is deleted, with a fallback to a hard stop (`deprovision.shutdownTimeout`).
+- MAC addresses that stay the same when provisioning a machine is retried (`deterministic_mac`).
+- `filesystem: ext4` (or `xfs`, the default) for data disks with a `volume_name`.
+- A warning in the log that names the Machine Class fields the provider does not know, such as misspelled ones, which are ignored.
+
+### Fixes
+
+- `advertised_subnets`, the `longhorn` workload profile and `dns_servers` / `dns_search_domains` produced machine config that Talos rejects on clusters created with Talos 1.14 or newer ("already set in v1alpha1 config"), so the configuration of those machines could not be applied. The provider now writes the format of the Talos version the cluster was created with. It reads that version with the Operator key; without the key it assumes the machine's own Talos version, which is only wrong for clusters created with 1.13 or older and upgraded since.
+
+The Helm chart is adapted from bearbinary/omni-infra-provider-truenas (MIT License).
+
 ## [Omni Infra Provider Proxmox 5.2.0](https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/releases/tag/v5.2.0) (2026-12-16)
 
 Adds health checks and metrics, a singleton lease, capacity checks, cleanup, automatic recovery, supply-chain checks and an experimental autoscaler, and fixes scaling a machine pool down. No configuration changes are required to upgrade from 5.1.0: every new feature is off, report-only or permissive by default.

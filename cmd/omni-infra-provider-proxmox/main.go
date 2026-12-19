@@ -152,9 +152,34 @@ var rootCmd = &cobra.Command{
 			activeSchema = dynamicSchema
 		}
 
+		// The infra provider key cannot read MachineSets, MachineClasses or MachineRequestSets,
+		// nor scale MachineSets. Rollouts of existing machines need an Operator service account, which
+		// also tells which Talos version a cluster was created with.
+		var clusterState state.State
+
+		if cfg.rolloutServiceAccountKey != "" {
+			rolloutOptions := []client.Option{
+				client.WithInsecureSkipTLSVerify(cfg.insecureSkipVerify),
+				client.WithServiceAccount(cfg.rolloutServiceAccountKey),
+			}
+
+			rolloutClient, rolloutErr := client.New(cfg.omniAPIEndpoint, rolloutOptions...)
+			if rolloutErr != nil {
+				return fmt.Errorf("failed to create Omni client for MachineSet rollouts: %w", rolloutErr)
+			}
+			defer rolloutClient.Close() //nolint:errcheck
+
+			clusterState = rolloutClient.Omni().State()
+		} else if cfg.machineSetSyncInterval > 0 {
+			logger.Warn("MachineSet rollouts cannot detect or apply MachineClass / MachineSet changes to existing VMs: " +
+				"set --omni-rollout-service-account-key (OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY) to an Omni service account key with the Operator role")
+		}
+
 		provisioner := provider.NewProvisioner(
 			proxmoxClient,
 			provider.WithMachineState(omniClient.Omni().State()),
+			provider.WithClusterState(clusterState),
+			provider.WithShutdownTimeout(proxmoxConfig.Deprovision.EffectiveShutdownTimeout()),
 			provider.WithDefaultVMIDRange(proxmoxConfig.Proxmox.MinVMID, proxmoxConfig.Proxmox.MaxVMID),
 			provider.WithCustomNodeGroups(proxmoxConfig.Proxmox.NodeGroups),
 			provider.WithMetrics(metrics),
@@ -260,28 +285,6 @@ var rootCmd = &cobra.Command{
 
 		if cfg.editorKeepaliveInterval > 0 {
 			logger.Info("editor keepalive enabled; schema remains fixed", zap.Duration("interval", cfg.editorKeepaliveInterval))
-		}
-
-		// The infra provider key cannot read MachineSets, MachineClasses or MachineRequestSets,
-		// nor scale MachineSets. Rollouts of existing machines need an Operator service account.
-		var clusterState state.State
-
-		if cfg.rolloutServiceAccountKey != "" {
-			rolloutOptions := []client.Option{
-				client.WithInsecureSkipTLSVerify(cfg.insecureSkipVerify),
-				client.WithServiceAccount(cfg.rolloutServiceAccountKey),
-			}
-
-			rolloutClient, rolloutErr := client.New(cfg.omniAPIEndpoint, rolloutOptions...)
-			if rolloutErr != nil {
-				return fmt.Errorf("failed to create Omni client for MachineSet rollouts: %w", rolloutErr)
-			}
-			defer rolloutClient.Close() //nolint:errcheck
-
-			clusterState = rolloutClient.Omni().State()
-		} else if cfg.machineSetSyncInterval > 0 {
-			logger.Warn("MachineSet rollouts cannot detect or apply MachineClass / MachineSet changes to existing VMs: " +
-				"set --omni-rollout-service-account-key (OMNI_ROLLOUT_SERVICE_ACCOUNT_KEY) to an Omni service account key with the Operator role")
 		}
 
 		// Periodically reconcile MachineSet / MachineClass updates onto already-provisioned VMs.

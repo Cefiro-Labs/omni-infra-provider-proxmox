@@ -232,6 +232,24 @@ func TestFeatureDefaultsChangeNothing(t *testing.T) {
 	assert.Equal(t, config.Cleanup{}, cfg.Cleanup)
 	assert.Equal(t, config.AutoReplace{}, cfg.AutoReplace)
 	assert.Equal(t, config.Security{}, cfg.Security)
+	assert.Equal(t, config.DefaultShutdownTimeout, cfg.Deprovision.EffectiveShutdownTimeout())
+}
+
+func TestShutdownTimeout(t *testing.T) {
+	for value, want := range map[string]time.Duration{"0s": 0, "2m": 2 * time.Minute} {
+		t.Run(value, func(t *testing.T) {
+			clearEnv(t)
+
+			cfg, err := config.Load(writeConfig(t, `proxmox:
+  url: https://pve:8006/api2/json
+  tokenID: omni@pve!provider
+  tokenSecret: secret
+deprovision:
+  shutdownTimeout: `+value+"\n"))
+			require.NoError(t, err)
+			assert.Equal(t, want, cfg.Deprovision.EffectiveShutdownTimeout())
+		})
+	}
 }
 
 func TestLoadRejectsInvalidFeatureSettings(t *testing.T) {
@@ -242,6 +260,9 @@ func TestLoadRejectsInvalidFeatureSettings(t *testing.T) {
 		"negative grace":  "cleanup:\n  interval: 1h\n  orphanGracePeriod: -1m\n",
 		"short recovery":  "autoReplace:\n  interval: 1s\n",
 		"bad duration":    "cleanup:\n  interval: soon\n",
+		"short shutdown":  "deprovision:\n  shutdownTimeout: 10ms\n",
+		"long shutdown":   "deprovision:\n  shutdownTimeout: 1h\n",
+		"minus shutdown":  "deprovision:\n  shutdownTimeout: -5s\n",
 		"unknown setting": "cleanup:\n  deleteEverything: true\n",
 	} {
 		t.Run(name, func(t *testing.T) {

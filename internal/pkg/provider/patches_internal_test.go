@@ -30,10 +30,10 @@ func TestParseAdvertisedSubnets(t *testing.T) {
 func TestAdvertisedSubnetsPatchIsRoleAware(t *testing.T) {
 	t.Parallel()
 
-	_, _, ok := advertisedSubnetsConfigPatch("req", nil, true)
+	_, _, ok := advertisedSubnetsConfigPatch("req", contractFormat(t, "v1.13.0"), nil, true)
 	assert.False(t, ok, "no subnets, no patch")
 
-	name, worker, ok := advertisedSubnetsConfigPatch("req", []string{"10.0.0.0/24"}, false)
+	name, worker, ok := advertisedSubnetsConfigPatch("req", contractFormat(t, "v1.13.0"), []string{"10.0.0.0/24"}, false)
 	require.True(t, ok)
 	assert.Equal(t, "900-proxmox-subnets-req", name)
 
@@ -42,7 +42,7 @@ func TestAdvertisedSubnetsPatchIsRoleAware(t *testing.T) {
 	assert.NotContains(t, parsed, "cluster", "etcd settings on a worker fail Talos validation")
 	assert.Contains(t, string(worker), "validSubnets")
 
-	_, cp, ok := advertisedSubnetsConfigPatch("req", []string{"10.0.0.0/24"}, true)
+	_, cp, ok := advertisedSubnetsConfigPatch("req", contractFormat(t, "v1.13.0"), []string{"10.0.0.0/24"}, true)
 	require.True(t, ok)
 	require.NoError(t, yaml.Unmarshal(cp, &parsed))
 	assert.Contains(t, parsed, "cluster")
@@ -82,7 +82,7 @@ func TestLonghornProfile(t *testing.T) {
 	noData.ApplyWorkloadProfile()
 	require.ErrorContains(t, noData.Validate(), "needs a data disk")
 
-	_, patch := longhornConfigPatch("req")
+	_, patch := longhornConfigPatch("req", contractFormat(t, "v1.13.0"))
 
 	var parsed map[string]any
 	require.NoError(t, yaml.Unmarshal(patch, &parsed))

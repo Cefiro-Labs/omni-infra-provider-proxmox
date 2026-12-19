@@ -1,0 +1,107 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "provider.fullname" . }}
+  labels:
+    {{- include "provider.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  # A new pod is not ready until the old one releases the singleton lease, so a rolling update
+  # would never finish.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "provider.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "provider.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      # The provider talks to Omni and Proxmox only, never to the Kubernetes API.
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: provider
+          image: {{ include "provider.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --config-file=/config/config.yaml
+            - --omni-api-endpoint={{ required "omni.endpoint is required" .Values.omni.endpoint }}
+            - --id={{ required "provider.id is required" .Values.provider.id }}
+            - {{ printf "--provider-name=%s" .Values.provider.name | quote }}
+            - {{ printf "--provider-description=%s" .Values.provider.description | quote }}
+            - --insecure-skip-verify={{ .Values.omni.insecureSkipVerify }}
+            - --health-listen-address=:8081
+            {{- range .Values.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          envFrom:
+            - secretRef:
+                name: {{ include "provider.omniSecret" . }}
+            - secretRef:
+                name: {{ include "provider.proxmoxSecret" . }}
+          ports:
+            - name: http-metrics
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http-metrics
+            # The endpoint starts after the first connection to Omni and Proxmox.
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http-metrics
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "provider.fullname" . }}
+        # NoCloud ISOs are built here before they are uploaded to Proxmox.
+        - name: tmp
+          emptyDir: {}

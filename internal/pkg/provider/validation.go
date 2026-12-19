@@ -145,6 +145,16 @@ func (d *Data) validateDisks() error {
 
 			serials[serial] = true
 		}
+
+		switch disk.Filesystem {
+		case "":
+		case "xfs", "ext4":
+			if disk.VolumeName == "" {
+				return fmt.Errorf("disk %d: filesystem needs a volume_name: only Talos user volumes are formatted", i)
+			}
+		default:
+			return fmt.Errorf("disk %d: filesystem must be xfs or ext4", i)
+		}
 	}
 
 	return nil

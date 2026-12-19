@@ -147,7 +147,7 @@ func creationOnlyFields(d Data) map[string]any {
 
 	for _, disk := range d.EffectiveDisks() {
 		if disk.VolumeName != "" {
-			volumes = append(volumes, disk.VolumeName)
+			volumes = append(volumes, disk.VolumeName+":"+cmp.Or(disk.Filesystem, "xfs"))
 		}
 	}
 

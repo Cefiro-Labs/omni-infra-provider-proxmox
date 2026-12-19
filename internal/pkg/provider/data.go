@@ -158,39 +158,41 @@ type Data struct {
 	Passthrough    *PassthroughSection `yaml:"passthrough,omitempty"`
 	Balloon        *bool               `yaml:"balloon,omitempty"`
 	// HA registers the VM as a Proxmox HA resource; its presence also hands placement to HA (pickNode stops spreading the set).
-	HA               *ha.Config         `yaml:"ha,omitempty"`
-	Replication      *ReplicationConfig `yaml:"replication,omitempty"`
-	Rollout          *RolloutConfig     `yaml:"rollout,omitempty"`
-	FirewallOptions  *VMFirewallOptions `yaml:"firewall_options,omitempty"`
-	NetworkFirewall  *bool              `yaml:"network_firewall,omitempty"`
-	OnBoot           *bool              `yaml:"onboot,omitempty"`
-	AutoCreatePool   *bool              `yaml:"auto_create_pool,omitempty"`
-	FullClone        *bool              `yaml:"full_clone,omitempty"`
-	RNG              *bool              `yaml:"rng,omitempty"`
-	WorkloadProfile  string             `yaml:"workload_profile,omitempty"`
-	NodeGroup        string             `yaml:"node_group,omitempty"`
-	Node             string             `yaml:"node,omitempty"`
-	ProvisioningMode string             `yaml:"provisioning_mode,omitempty"`
-	TemplateVMID     string             `yaml:"template_vmid,omitempty"`
-	ISOStorage       string             `yaml:"iso_storage,omitempty"`
-	Storage          string             `yaml:"storage,omitempty"`
-	StorageSelector  string             `yaml:"storage_selector,omitempty"`
-	NetworkBridge    string             `yaml:"network_bridge,omitempty"`
-	Hugepages        string             `yaml:"hugepages,omitempty"`
-	MachineType      string             `yaml:"machine_type,omitempty"`
-	Bios             string             `yaml:"bios,omitempty"`
-	VGA              string             `yaml:"vga,omitempty"`
-	CPUType          string             `yaml:"cpu_type,omitempty"`
-	CPUFlags         string             `yaml:"cpu_flags,omitempty"`
-	Architecture     string             `yaml:"architecture,omitempty"`
-	SCSIHW           string             `yaml:"scsihw,omitempty"`
-	DiskAIO          string             `yaml:"disk_aio,omitempty"`
-	DiskCache        string             `yaml:"disk_cache,omitempty"`
-	Pool             string             `yaml:"pool,omitempty"`
-	Description      string             `yaml:"description,omitempty"`
-	StartupOrder     string             `yaml:"startup_order,omitempty"`
-	WatchdogModel    string             `yaml:"watchdog_model,omitempty"`
-	WatchdogAction   string             `yaml:"watchdog_action,omitempty"`
+	HA              *ha.Config         `yaml:"ha,omitempty"`
+	Replication     *ReplicationConfig `yaml:"replication,omitempty"`
+	Rollout         *RolloutConfig     `yaml:"rollout,omitempty"`
+	FirewallOptions *VMFirewallOptions `yaml:"firewall_options,omitempty"`
+	NetworkFirewall *bool              `yaml:"network_firewall,omitempty"`
+	OnBoot          *bool              `yaml:"onboot,omitempty"`
+	AutoCreatePool  *bool              `yaml:"auto_create_pool,omitempty"`
+	FullClone       *bool              `yaml:"full_clone,omitempty"`
+	// DeterministicMAC derives the MAC address of NICs without mac_address from the machine request (default true).
+	DeterministicMAC *bool  `yaml:"deterministic_mac,omitempty"`
+	RNG              *bool  `yaml:"rng,omitempty"`
+	WorkloadProfile  string `yaml:"workload_profile,omitempty"`
+	NodeGroup        string `yaml:"node_group,omitempty"`
+	Node             string `yaml:"node,omitempty"`
+	ProvisioningMode string `yaml:"provisioning_mode,omitempty"`
+	TemplateVMID     string `yaml:"template_vmid,omitempty"`
+	ISOStorage       string `yaml:"iso_storage,omitempty"`
+	Storage          string `yaml:"storage,omitempty"`
+	StorageSelector  string `yaml:"storage_selector,omitempty"`
+	NetworkBridge    string `yaml:"network_bridge,omitempty"`
+	Hugepages        string `yaml:"hugepages,omitempty"`
+	MachineType      string `yaml:"machine_type,omitempty"`
+	Bios             string `yaml:"bios,omitempty"`
+	VGA              string `yaml:"vga,omitempty"`
+	CPUType          string `yaml:"cpu_type,omitempty"`
+	CPUFlags         string `yaml:"cpu_flags,omitempty"`
+	Architecture     string `yaml:"architecture,omitempty"`
+	SCSIHW           string `yaml:"scsihw,omitempty"`
+	DiskAIO          string `yaml:"disk_aio,omitempty"`
+	DiskCache        string `yaml:"disk_cache,omitempty"`
+	Pool             string `yaml:"pool,omitempty"`
+	Description      string `yaml:"description,omitempty"`
+	StartupOrder     string `yaml:"startup_order,omitempty"`
+	WatchdogModel    string `yaml:"watchdog_model,omitempty"`
+	WatchdogAction   string `yaml:"watchdog_action,omitempty"`
 	// PlacementStrategy selects how a node is chosen for an auto-provisioned VM:
 	// spread (default), fewer-vms, round-robin or binpack.
 	PlacementStrategy string           `yaml:"placement_strategy,omitempty"`
@@ -578,27 +580,29 @@ func (d *Data) ParsedTemplateVMID() (int, string) {
 type Disk struct {
 	Replicate       *bool `yaml:"replicate,omitempty"`
 	explicitFields  map[string]bool
-	Backup          *bool   `yaml:"backup,omitempty"`
-	Storage         string  `yaml:"storage,omitempty"`
-	StorageSelector string  `yaml:"storage_selector,omitempty"`
-	Bus             string  `yaml:"bus,omitempty"`
-	Cache           string  `yaml:"cache,omitempty"`
-	DiskCache       string  `yaml:"disk_cache,omitempty"`
-	AIO             string  `yaml:"aio,omitempty"`
-	DiskAIO         string  `yaml:"disk_aio,omitempty"`
-	VolumeName      string  `yaml:"volume_name,omitempty"`
-	MBPSRead        float64 `yaml:"mbps_read,omitempty"`
-	MBPSWrite       float64 `yaml:"mbps_write,omitempty"`
-	Size            int     `yaml:"size,omitempty"`
-	DiskSize        int     `yaml:"disk_size,omitempty"`
-	IOPSRead        int     `yaml:"iops_read,omitempty"`
-	IOPSWrite       int     `yaml:"iops_write,omitempty"`
-	SSD             bool    `yaml:"ssd,omitempty"`
-	DiskSSD         bool    `yaml:"disk_ssd,omitempty"`
-	Discard         bool    `yaml:"discard,omitempty"`
-	DiskDiscard     bool    `yaml:"disk_discard,omitempty"`
-	IOThread        bool    `yaml:"iothread,omitempty"`
-	DiskIOThread    bool    `yaml:"disk_iothread,omitempty"`
+	Backup          *bool  `yaml:"backup,omitempty"`
+	Storage         string `yaml:"storage,omitempty"`
+	StorageSelector string `yaml:"storage_selector,omitempty"`
+	Bus             string `yaml:"bus,omitempty"`
+	Cache           string `yaml:"cache,omitempty"`
+	DiskCache       string `yaml:"disk_cache,omitempty"`
+	AIO             string `yaml:"aio,omitempty"`
+	DiskAIO         string `yaml:"disk_aio,omitempty"`
+	VolumeName      string `yaml:"volume_name,omitempty"`
+	// Filesystem of the Talos user volume created by volume_name: xfs (default) or ext4.
+	Filesystem   string  `yaml:"filesystem,omitempty"`
+	MBPSRead     float64 `yaml:"mbps_read,omitempty"`
+	MBPSWrite    float64 `yaml:"mbps_write,omitempty"`
+	Size         int     `yaml:"size,omitempty"`
+	DiskSize     int     `yaml:"disk_size,omitempty"`
+	IOPSRead     int     `yaml:"iops_read,omitempty"`
+	IOPSWrite    int     `yaml:"iops_write,omitempty"`
+	SSD          bool    `yaml:"ssd,omitempty"`
+	DiskSSD      bool    `yaml:"disk_ssd,omitempty"`
+	Discard      bool    `yaml:"discard,omitempty"`
+	DiskDiscard  bool    `yaml:"disk_discard,omitempty"`
+	IOThread     bool    `yaml:"iothread,omitempty"`
+	DiskIOThread bool    `yaml:"disk_iothread,omitempty"`
 }
 
 // EffectiveSize returns Size or falls back to DiskSize (and default 20GB if both are 0).
@@ -636,10 +640,12 @@ type AdditionalDisk struct {
 	StorageSelector string `yaml:"storage_selector,omitempty"`
 	DiskCache       string `yaml:"disk_cache,omitempty"`
 	DiskAIO         string `yaml:"disk_aio,omitempty"`
-	DiskSize        int    `yaml:"disk_size"`
-	DiskSSD         bool   `yaml:"disk_ssd,omitempty"`
-	DiskDiscard     bool   `yaml:"disk_discard,omitempty"`
-	DiskIOThread    bool   `yaml:"disk_iothread,omitempty"`
+	// Filesystem of the Talos user volume the longhorn profile creates on this disk: xfs (default) or ext4.
+	Filesystem   string `yaml:"filesystem,omitempty"`
+	DiskSize     int    `yaml:"disk_size"`
+	DiskSSD      bool   `yaml:"disk_ssd,omitempty"`
+	DiskDiscard  bool   `yaml:"disk_discard,omitempty"`
+	DiskIOThread bool   `yaml:"disk_iothread,omitempty"`
 }
 
 // NIC represents a flexible network interface configuration (primary or additional).
@@ -759,6 +765,7 @@ func (d *Data) EffectiveDisks() []Disk {
 			IOThread:        add.DiskIOThread,
 			Cache:           add.DiskCache,
 			AIO:             add.DiskAIO,
+			Filesystem:      add.Filesystem,
 		}
 
 		if d.storageProfile() {
