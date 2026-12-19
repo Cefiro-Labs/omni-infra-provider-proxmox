@@ -6,7 +6,7 @@ description: |
 type: application
 version: 0.1.0
 # appVersion is the provider image tag this chart deploys by default.
-appVersion: "5.2.1"
+appVersion: "5.2.2"
 home: https://github.com/Cefiro-Labs/omni-infra-provider-proxmox
 sources:
   - https://github.com/Cefiro-Labs/omni-infra-provider-proxmox
