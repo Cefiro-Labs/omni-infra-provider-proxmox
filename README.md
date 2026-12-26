@@ -1,10 +1,48 @@
-# Omni Infrastructure Provider for Proxmox (extended fork)
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Cefiro-Labs/.github/main/profile/assets/mark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Cefiro-Labs/.github/main/profile/assets/mark-light.svg">
+    <img src="https://raw.githubusercontent.com/Cefiro-Labs/.github/main/profile/assets/mark-light.svg" alt="Cefiro Labs logo" width="96" height="96">
+  </picture>
+  <br>Omni Infrastructure Provider for Proxmox
+</h1>
+
+<p align="center">
+  Extended <a href="https://omni.siderolabs.com">Sidero Omni</a> infrastructure provider that provisions and manages Talos Linux VMs on Proxmox VE.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/actions/workflows/release-container.yaml"><img src="https://img.shields.io/github/actions/workflow/status/Cefiro-Labs/omni-infra-provider-proxmox/release-container.yaml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI" alt="CI"></a>
+  <a href="https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/releases/latest"><img src="https://img.shields.io/github/v/release/Cefiro-Labs/omni-infra-provider-proxmox?style=flat&logo=github&color=2563EB" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Cefiro-Labs/omni-infra-provider-proxmox?style=flat&color=0F766E" alt="License"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/Cefiro-Labs/omni-infra-provider-proxmox?style=flat&logo=go&logoColor=white&color=00ADD8" alt="Go version"></a>
+  <img src="https://img.shields.io/badge/Proxmox%20VE-E57000?style=flat&logo=proxmox&logoColor=white" alt="Proxmox VE">
+  <a href="https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/pkgs/container/omni-infra-provider-proxmox"><img src="https://img.shields.io/badge/GHCR-omni--infra--provider--proxmox-1D4ED8?style=flat&logo=docker&logoColor=white" alt="GHCR image"></a>
+  <a href="deploy/helm/omni-infra-provider-proxmox"><img src="https://img.shields.io/badge/Helm-Chart-0F1689?style=flat&logo=helm&logoColor=white" alt="Helm Chart"></a>
+</p>
+
+<p align="center">
+  <a href="#why-this-fork">Why this fork</a>
+  ·
+  <a href="#run-the-provider">Run</a>
+  ·
+  <a href="#create-a-machine-class">Machine Class</a>
+  ·
+  <a href="#operations">Operations</a>
+  ·
+  <a href="https://github.com/Cefiro-Labs/omni-infra-provider-proxmox/releases/latest">Releases</a>
+  ·
+  <a href="#build-and-verify">Build</a>
+  ·
+  <a href="https://github.com/Cefiro-Labs">Cefiro Labs</a>
+</p>
+
+> [!NOTE]
+> This is an extended community fork of [siderolabs/omni-infra-provider-proxmox](https://github.com/siderolabs/omni-infra-provider-proxmox), maintained by [Cefiro Labs](https://github.com/Cefiro-Labs). It is not affiliated with or supported by Sidero Labs.
+>
+> It tracks upstream and ports its changes (currently up to upstream v0.4.0), and adds a much larger VM configuration, a Machine Class form built from your cluster, and rollouts of class changes to existing machines.
 
 An [Omni](https://omni.siderolabs.com) infrastructure provider that creates Talos Linux VMs on Proxmox VE from Omni Machine Classes, keeps them in line with their class, and deletes them when Omni no longer needs them.
-
-This is a community fork of [siderolabs/omni-infra-provider-proxmox](https://github.com/siderolabs/omni-infra-provider-proxmox).
-It is not affiliated with or supported by Sidero Labs.
-It tracks upstream and ports its changes (currently up to upstream v0.4.0), and adds a much larger VM configuration, a Machine Class form built from your cluster, and rollouts of class changes to existing machines.
 
 ## Why this fork
 
